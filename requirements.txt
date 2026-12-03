@@ -1,0 +1,2 @@
+miniaudio>=1.73
+numpy>=1.26

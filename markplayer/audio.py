@@ -1,0 +1,296 @@
+"""Аудио-движок MarkPlayer на miniaudio.
+
+Файл целиком декодируется в PCM (44.1 кГц, стерео, int16), дальше кадры отдаются
+callback-генератором в поток воспроизведения. Позиция, скорость и зацикливание
+управляются из генератора, поэтому смена скорости и loop применяются сразу.
+"""
+
+from __future__ import annotations
+
+import threading
+from array import array
+from typing import Callable, Iterator, Optional
+
+import numpy as np
+
+try:  # miniaudio устанавливается из requirements.txt
+    import miniaudio
+except ImportError as exc:  # pragma: no cover
+    miniaudio = None
+    _MINIAUDIO_ERROR = exc
+else:
+    _MINIAUDIO_ERROR = None
+
+TARGET_RATE = 44100
+TARGET_CHANNELS = 2
+CHUNK_FRAMES = 1024
+SUPPORTED_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac")
+
+
+class AudioError(RuntimeError):
+    """Ошибка загрузки или воспроизведения аудио."""
+
+
+class AudioPlayer:
+    """Плеер с поддержкой паузы, перемотки, скорости и зацикливания отрезка."""
+
+    def __init__(self) -> None:
+        self._device = None
+        self._data: Optional[np.ndarray] = None
+        self._frames = 0
+        self._pos = 0.0  # позиция в кадрах (float — из-за нецелой скорости)
+        self._speed = 1.0
+        self._playing = False
+        self._generation = 0
+        self._lock = threading.Lock()
+        self._loop_enabled = False
+        self._loop_start = 0.0
+        self._loop_end = 0.0
+        self._on_finished: Optional[Callable[[], None]] = None
+        self.file_path: Optional[str] = None
+
+    # ------------------------------------------------------------- загрузка
+    @property
+    def loaded(self) -> bool:
+        return self._data is not None
+
+    @property
+    def duration(self) -> float:
+        """Длительность трека в секундах."""
+        return self._frames / TARGET_RATE if self._frames else 0.0
+
+    @property
+    def position(self) -> float:
+        """Текущая позиция в секундах."""
+        with self._lock:
+            return self._pos / TARGET_RATE
+
+    @property
+    def playing(self) -> bool:
+        return self._playing
+
+    def load(self, path: str) -> float:
+        """Декодирует файл и сбрасывает позицию в начало."""
+        if miniaudio is None:
+            raise AudioError(
+                "Библиотека miniaudio не установлена: pip install -r requirements.txt"
+            ) from _MINIAUDIO_ERROR
+        self.stop()
+        try:
+            decoded = miniaudio.decode_file(
+                path,
+                output_format=miniaudio.SampleFormat.SIGNED16,
+                nchannels=TARGET_CHANNELS,
+                sample_rate=TARGET_RATE,
+            )
+        except Exception as exc:
+            raise AudioError(f"Не удалось открыть файл: {exc}") from exc
+        pcm = np.frombuffer(decoded.samples, dtype=np.int16)
+        pcm = np.ascontiguousarray(pcm.reshape(-1, TARGET_CHANNELS))
+        with self._lock:
+            self._data = pcm
+            self._frames = int(pcm.shape[0])
+            self._pos = 0.0
+            self._loop_start = 0.0
+            self._loop_end = float(self._frames)
+        self.file_path = path
+        return self.duration
+
+    def unload(self) -> None:
+        self.stop()
+        with self._lock:
+            self._data = None
+            self._frames = 0
+            self._pos = 0.0
+        self.file_path = None
+
+    # --------------------------------------------------------- воспроизведение
+    def _ensure_device(self):
+        if self._device is None:
+            self._device = miniaudio.PlaybackDevice(
+                output_format=miniaudio.SampleFormat.SIGNED16,
+                nchannels=TARGET_CHANNELS,
+                sample_rate=TARGET_RATE,
+                buffersize_msec=120,
+                app_name="MarkPlayer",
+            )
+        return self._device
+
+    def play(self) -> None:
+        if self._data is None or self._playing:
+            return
+        with self._lock:
+            if self._pos >= self._frames - 1:
+                self._pos = 0.0
+        self._generation += 1
+        generation = self._generation
+        self._playing = True
+        try:
+            gen = self._stream(generation)
+            next(gen)  # priming: advance to first yield, so send() works
+            self._ensure_device().start(gen)
+        except Exception as exc:
+            self._playing = False
+            raise AudioError(f"Ошибка воспроизведения: {exc}") from exc
+
+    def pause(self) -> None:
+        """Останавливает поток, сохраняя позицию."""
+        if not self._playing:
+            return
+        self._teardown()
+
+    def stop(self) -> None:
+        """Останавливает воспроизведение и уходит в начало."""
+        self._teardown()
+        with self._lock:
+            self._pos = 0.0
+
+    def toggle(self) -> bool:
+        """Пробел/кнопка play-pause. Возвращает новое состояние «играет»."""
+        if self._playing:
+            self.pause()
+        else:
+            self.play()
+        return self._playing
+
+    def seek(self, seconds: float) -> None:
+        with self._lock:
+            if self._frames:
+                self._pos = min(max(0.0, seconds), self.duration) * TARGET_RATE
+                self._pos = float(min(self._pos, self._frames - 1))
+
+    def set_speed(self, speed: float) -> None:
+        """Новая скорость применяется на следующем блоке, без перезапуска."""
+        with self._lock:
+            self._speed = float(speed)
+
+    @property
+    def speed(self) -> float:
+        with self._lock:
+            return self._speed
+
+    def set_loop(self, enabled: bool, start: float = 0.0, end: Optional[float] = None) -> None:
+        """Зацикливание отрезка (секунды). end=None — до конца трека."""
+        with self._lock:
+            self._loop_enabled = bool(enabled)
+            self._loop_start = float(max(0.0, start))
+            finish = self._frames / TARGET_RATE if end is None else float(end)
+            self._loop_end = float(max(self._loop_start, min(finish, self.duration)))
+
+    def invalidate_loop(self) -> None:
+        """Сбрасывает границы loop, если метка изменилась или удалена."""
+        with self._lock:
+            if self._loop_enabled:
+                self._loop_start = 0.0
+                self._loop_end = float(self._frames)
+
+    def set_finished_callback(self, callback: Optional[Callable[[], None]]) -> None:
+        """Вызывается из audio-потока при достижении конца трека."""
+        self._on_finished = callback
+
+    # --------------------------------------------------------------- внутреннее
+    def _teardown(self) -> None:
+        self._generation += 1
+        self._playing = False
+        device = self._device
+        if device is not None:
+            try:
+                device.stop()
+            except Exception:
+                pass
+
+    def _stream(self, generation: int) -> Iterator[bytes]:
+        """Генератор PCM для miniaudio.PlaybackDevice.
+
+        miniaudio присылает через send() нужное число выходных кадров; генератор
+        обязан вернуть ровно столько же. Скорость меняется без перезапуска потока:
+        нужное число кадров берётся с шагом speed по исходной позиции.
+        """
+        requested = yield b""  # priming: miniaudio пришлёт размер буфера
+        finished = False
+        while True:
+            framecount = int(requested or 0)
+            if framecount <= 0:
+                requested = yield b""
+                continue
+            with self._lock:
+                if generation != self._generation:
+                    return
+                data = self._data
+                frames = self._frames
+                pos = self._pos
+                speed = self._speed
+                loop = self._loop_enabled and self._loop_end > self._loop_start
+                loop_start = self._loop_start * TARGET_RATE
+                loop_end = min(self._loop_end * TARGET_RATE, float(frames))
+
+            if data is None or frames < 2:
+                return
+
+            # границы отрезка, по которому идём
+            if loop:
+                seg_start, seg_end = loop_start, max(loop_start + 1.0, loop_end)
+            else:
+                seg_start, seg_end = 0.0, float(frames - 1)
+
+            if not loop and pos >= seg_end:
+                finished = True
+                break
+
+            # сколько исходных кадров съедаем и куда придём
+            consumed = framecount * speed
+            end_pos = pos + consumed
+            if loop and end_pos >= seg_end:
+                # заворачиваем внутри цикла: индекс = seg_start + ((pos-seg_start) mod len)
+                length = seg_end - seg_start
+                rel = (pos - seg_start) % length
+                idx = seg_start + (rel + np.arange(framecount, dtype=np.float64) * speed) % length
+                new_pos = seg_start + (rel + framecount * speed) % length
+            elif not loop and end_pos >= seg_end:
+                idx = pos + np.arange(framecount, dtype=np.float64) * speed
+                np.clip(idx, 0.0, float(frames - 1), out=idx)
+                new_pos = float(frames - 1)
+                finished = True
+            else:
+                idx = pos + np.arange(framecount, dtype=np.float64) * speed
+                np.clip(idx, 0.0, float(frames - 1), out=idx)
+                new_pos = end_pos
+
+            i0 = np.floor(idx).astype(np.int64)
+            np.clip(i0, 0, frames - 1, out=i0)
+            if speed == 1.0:
+                chunk = data[i0]
+            else:
+                i1 = np.minimum(i0 + 1, frames - 1)
+                frac = (idx - i0).astype(np.float32)[:, None]
+                low = data[i0].astype(np.float32)
+                high = data[i1].astype(np.float32)
+                chunk = (low + (high - low) * frac).astype(np.int16)
+
+            with self._lock:
+                if generation != self._generation:
+                    return
+                self._pos = float(min(new_pos, frames - 1))
+
+            requested = yield chunk.tobytes()
+            if finished:
+                break
+
+        self._playing = False
+        if finished:
+            with self._lock:
+                self._pos = float(self._frames - 1) if self._frames else 0.0
+            callback = self._on_finished
+            if callback is not None:
+                callback()
+
+    # ------------------------------------------------------------------ cleanup
+    def close(self) -> None:
+        self._teardown()
+        device = self._device
+        self._device = None
+        if device is not None:
+            try:
+                device.close()
+            except Exception:
+                pass
