@@ -79,15 +79,25 @@ class AudioPlayer:
                 "Установите зависимости: pip install -r requirements.txt"
             ) from _MINIAUDIO_ERROR
         self.stop()
+        # Читаем файл сами и декодируем из памяти: miniaudio.decode_file на Windows
+        # не открывает пути с не-ASCII символами (кириллица) и возвращает «файл не найден».
         try:
-            decoded = miniaudio.decode_file(
-                path,
+            with open(path, "rb") as handle:
+                raw = handle.read()
+        except OSError as exc:
+            raise AudioError(f"Не удалось открыть файл: {exc}") from exc
+        try:
+            decoded = miniaudio.decode(
+                raw,
                 output_format=miniaudio.SampleFormat.SIGNED16,
                 nchannels=TARGET_CHANNELS,
                 sample_rate=TARGET_RATE,
             )
         except Exception as exc:
-            raise AudioError(f"Не удалось открыть файл: {exc}") from exc
+            raise AudioError(
+                "Файл повреждён или его формат не поддерживается.\n"
+                f"Детали: {exc}"
+            ) from exc
         pcm = np.frombuffer(decoded.samples, dtype=np.int16)
         pcm = np.ascontiguousarray(pcm.reshape(-1, TARGET_CHANNELS))
         with self._lock:

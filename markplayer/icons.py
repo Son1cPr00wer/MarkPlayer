@@ -47,13 +47,22 @@ def _save(canvas, s, color, w):  # дискета — сохранение ме�
     _rect(canvas, -s * 0.24, s * 0.1, s * 0.24, s * 0.42, color, w)
 
 
-def _settings(canvas, s, color, w):  # шестерёнка
-    r = s * 0.3
-    canvas.create_oval(-r, -r, r, r, outline=color, width=w)
-    for angle in range(0, 360, 45):
-        rad = math.radians(angle)
-        _line(canvas, math.cos(rad) * r * 1.05, math.sin(rad) * r * 1.05,
-              math.cos(rad) * r * 1.5, math.sin(rad) * r * 1.5, color, w)
+def _settings(canvas, s, color, w):  # шестерёнка с зубьями и отверстием
+    teeth = 8
+    r_out, r_in = s * 0.5, s * 0.34
+    step = 2 * math.pi / teeth
+    top = step * 0.4  # угловая ширина вершины зуба
+    gap = (step - top) / 2
+    points = []
+    for i in range(teeth):
+        angle = i * step
+        for a, radius in ((angle, r_in), (angle + gap, r_out),
+                          (angle + gap + top, r_out), (angle + step, r_in)):
+            points.append((math.cos(a) * radius, math.sin(a) * radius))
+    flat = [c for point in points for c in point]
+    canvas.create_polygon(*flat, outline=color, width=w, fill="", joinstyle="round")
+    hole = s * 0.15
+    canvas.create_oval(-hole, -hole, hole, hole, outline=color, width=w)
 
 
 def _minimize(canvas, s, color, w):
@@ -99,10 +108,28 @@ def _loop(canvas, s, color, w):  # замкнутый круг из двух с�
           color, w)
 
 
-def _flag(canvas, s, color, w):  # поставить метку
-    _line(canvas, -s * 0.3, -s * 0.45, -s * 0.3, s * 0.45, color, w)
-    _poly(canvas, [(-s * 0.3, -s * 0.45), (s * 0.38, -s * 0.22), (-s * 0.3, 0)],
-          color, w, fill=color)
+def mark_banner_points(cx: float, top: float, size: float) -> list:
+    """Точки знака метки: вымпел с V-вырезом сверху и острым низом.
+
+    Общая геометрия для кнопки «поставить метку» и для флажков на прогресс-баре.
+    """
+    half = size * 0.34
+    notch = size * 0.40
+    shoulder = size * 0.70
+    return [
+        (cx - half, top),
+        (cx, top + notch),
+        (cx + half, top),
+        (cx + half, top + shoulder),
+        (cx, top + size),
+        (cx - half, top + shoulder),
+    ]
+
+
+def _flag(canvas, s, color, w):  # знак метки: контурный вымпел с вырезом сверху
+    stroke = max(1.0, s * 0.12)
+    points = mark_banner_points(0.0, -s * 0.48, s * 0.96)
+    _poly(canvas, points, color, stroke)
 
 
 def _list(canvas, s, color, w):  # список меток

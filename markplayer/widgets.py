@@ -45,6 +45,7 @@ class ToolTip:
         self.widget = widget
         self.text = text
         self.colors = colors or {}
+        widget.tooltip = self
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
@@ -181,7 +182,8 @@ class IconButton(tk.Canvas):
 
     def set_tooltip(self, text: str) -> None:
         if self.tooltip is None:
-            self.tooltip = ToolTip(self, text, {})
+            bg = self.cget("background") if self.flat else self.bg
+            self.tooltip = ToolTip(self, text, {"window": bg, "text": self.fg})
         else:
             self.tooltip.text = text
 
@@ -194,6 +196,11 @@ class IconButton(tk.Canvas):
             self.active_bg = active_bg
         if panel_bg is not None:
             self.configure(background=panel_bg)
+        if self.tooltip is not None:
+            self.tooltip.colors = {
+                "window": panel_bg if (self.flat and panel_bg) else self.bg,
+                "text": self.fg,
+            }
         self.redraw()
 
     # -------------------------------------------------------------- отрисовка

@@ -11,7 +11,8 @@ import tkinter as tk
 from typing import Callable, List, Optional
 
 from .marks import Mark
-from .widgets import round_rect, shift_color
+from .icons import mark_banner_points
+from .widgets import ToolTip, round_rect, shift_color
 
 MARKS_HEIGHT = 18
 BAR_HEIGHT = 10
@@ -44,6 +45,8 @@ class ProgressCanvas(tk.Canvas):
         self.on_add_mark: Optional[Callable[[float], None]] = None
         self.on_mark_click: Optional[Callable[[Mark], None]] = None
         self.on_add_region: Optional[Callable[[float], None]] = None
+        ToolTip(self, "ЛКМ — перемотка и метки, ПКМ — метка-область от предыдущей",
+                {"window": colors["window"], "text": colors["text"]})
 
     def bind_commands(self, *, on_seek, on_add_mark, on_mark_click, on_add_region) -> None:
         self.on_seek = on_seek
@@ -177,14 +180,15 @@ class ProgressCanvas(tk.Canvas):
         x = min(max(x, left), right)
         color = mark.color or colors["mark"]
         selected = mark.id == self._selected_id
-        width = 2 if selected else 1
-        # вертикальная засечка через панель и лёгкая линия на дорожке
-        self.create_rectangle(x - 1.5, 0, x + 1.5, MARKS_HEIGHT, fill=color, outline="")
-        self.create_line(x, 0, x, MARKS_HEIGHT + BAR_GAP + BAR_HEIGHT,
+        # линия-указатель идёт от низа флажка вниз: в вырезе метки её быть не должно
+        size = MARKS_HEIGHT - 2
+        self.create_line(x, 1.0 + size - 1, x, MARKS_HEIGHT + BAR_GAP + BAR_HEIGHT,
                          fill=color, width=1)
-        # «язычок» флажка
-        self.create_polygon(x, 0, x + 8, 0, x + 5, 4, x + 8, 8, x, 8,
-                            fill=color, outline=colors["window"] if not selected else "#ffffff")
+        # знак метки — вымпел с вырезом сверху (как иконка кнопки «поставить метку»)
+        self.create_polygon(
+            *[coord for point in mark_banner_points(x, 1.0, size) for coord in point],
+            fill=color, outline="#ffffff" if selected else colors["window"], width=1,
+        )
         if mark.duration > 0:
             end_x = min(self._time_to_x(mark.start + mark.duration), right)
             if end_x > x + 2:

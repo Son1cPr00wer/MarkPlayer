@@ -13,7 +13,7 @@ from tkinter import colorchooser
 
 from .config import contrast_color
 from .marks import Mark
-from .widgets import IconButton, round_rect, shift_color
+from .widgets import IconButton, ToolTip, round_rect, shift_color
 
 LIST_HEIGHT = 132
 ROW_HEIGHT = 28
@@ -50,6 +50,8 @@ class MarkRow(tk.Frame):
         self.color_button = tk.Canvas(self, width=20, height=ROW_HEIGHT - 12, bd=0,
                                       highlightthickness=0, takefocus=0)
         self.color_button.pack(side="right", padx=ICON_PAD)
+        ToolTip(self.color_button, "Цвет метки",
+                {"window": colors["window"], "text": colors["text"]})
 
         self.check_button = IconButton(self, icon="check", width=22, height=ROW_HEIGHT - 10,
                                        icon_size=12, radius=5, bg="#3fa66a", fg="#ffffff",
@@ -59,6 +61,10 @@ class MarkRow(tk.Frame):
         self.comment_label = tk.Label(self, text="", anchor="w", bd=0, relief="flat",
                                       font=("Segoe UI", 9))
         self.comment_label.pack(side="left", fill="x", expand=True, padx=2)
+        ToolTip(self.comment_label, "Нажмите, чтобы изменить комментарий",
+                {"window": colors["window"], "text": colors["text"]})
+        ToolTip(self.time_label, "Перейти к этому таймингу",
+                {"window": colors["window"], "text": colors["text"]})
 
         self.entry = tk.Entry(self, bd=0, relief="flat", font=("Segoe UI", 9),
                               highlightthickness=1)

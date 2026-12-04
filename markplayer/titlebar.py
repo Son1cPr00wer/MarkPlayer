@@ -5,7 +5,7 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Callable, Optional
 
-from .widgets import FlatLabel, IconButton, shift_color
+from .widgets import FlatLabel, IconButton, ToolTip, shift_color
 from . import win32
 
 TITLEBAR_HEIGHT = 30
@@ -29,6 +29,8 @@ class TitleBar(tk.Frame):
         self.title_label = FlatLabel(self, text="MarkPlayer", fg=colors["text"],
                                      bg=colors["window"], font=("Segoe UI", 10, "bold"))
         self.title_label.pack(side="left", padx=(9, 12))
+        ToolTip(self.title_label, "Перетащите за шапку, чтобы переместить окно",
+                {"window": colors["window"], "text": colors["text"]})
 
         self.left_buttons = []
         for icon, handler, tip in (
@@ -67,7 +69,7 @@ class TitleBar(tk.Frame):
 
     def _update_expand_tip(self) -> None:
         tip = "Восстановить ширину окна" if self._expanded else "Растянуть окно по ширине экрана"
-        self.expand_button.tooltip = tip
+        self.expand_button.set_tooltip(tip)
         self.expand_button.icon = "minimize" if self._expanded else "expand"
         self.expand_button.redraw()
 
@@ -112,6 +114,9 @@ class TitleBar(tk.Frame):
         self._colors = dict(colors)
         self.configure(background=colors["window"])
         self.title_label.set_colors(fg=colors["text"], bg=colors["window"])
+        if getattr(self.title_label, "tooltip", None) is not None:
+            self.title_label.tooltip.colors = {"window": colors["window"],
+                                               "text": colors["text"]}
         for button in self.left_buttons + self.right_buttons:
             button.set_colors(bg=colors["window"], fg=colors["text"],
                               active_bg=colors["button_active"], panel_bg=colors["window"])
