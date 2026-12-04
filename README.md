@@ -67,3 +67,17 @@ python main.py
 
 - `miniaudio` — воспроизведение и декодирование аудио (mp3/wav/ogg/flac/m4a).
 - `numpy` — быстрая передискретизация при изменении скорости.
+
+## Сборка exe
+
+```bash
+pip install pyinstaller
+python -m PyInstaller --noconfirm --onefile --windowed --name MarkPlayer \
+  --icon resources/app.ico --add-data "resources/app.ico;resources" \
+  --hidden-import _cffi_backend --hidden-import cffi main.py
+```
+
+Флаги `--hidden-import _cffi_backend` и `--hidden-import cffi` обязательны:
+`miniaudio` загружает `cffi` динамически, и без них в сборку не попадает
+`_cffi_backend`, из-за чего при открытии файла появляется ошибка
+«Библиотека miniaudio не установлена». `--add-data` кладёт иконку окна в сборку.

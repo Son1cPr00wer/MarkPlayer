@@ -3,8 +3,15 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+build_out/
+.build/
+*.spec
 .venv/
 venv/
 .idea/
 .vscode/
 *_marks.xml
+test_*.wav
+ui_test.*
+gui.log
+nul

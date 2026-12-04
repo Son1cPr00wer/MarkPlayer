@@ -15,7 +15,7 @@ import numpy as np
 
 try:  # miniaudio устанавливается из requirements.txt
     import miniaudio
-except ImportError as exc:  # pragma: no cover
+except Exception as exc:  # pragma: no cover — ImportError или ошибка загрузки DLL
     miniaudio = None
     _MINIAUDIO_ERROR = exc
 else:
@@ -72,8 +72,11 @@ class AudioPlayer:
     def load(self, path: str) -> float:
         """Декодирует файл и сбрасывает позицию в начало."""
         if miniaudio is None:
+            reason = f"{type(_MINIAUDIO_ERROR).__name__}: {_MINIAUDIO_ERROR}"
             raise AudioError(
-                "Библиотека miniaudio не установлена: pip install -r requirements.txt"
+                "Не удалось загрузить miniaudio.\n"
+                f"{reason}\n\n"
+                "Установите зависимости: pip install -r requirements.txt"
             ) from _MINIAUDIO_ERROR
         self.stop()
         try:

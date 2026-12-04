@@ -8,6 +8,7 @@ from typing import Callable, Dict
 
 from .config import COLOR_LABELS, DEFAULT_COLORS
 from .widgets import FlatLabel, IconButton, round_rect, shift_color
+from . import win32
 
 DIALOG_WIDTH = 400
 DIALOG_HEIGHT = 372
@@ -21,11 +22,13 @@ class SettingsDialog(tk.Toplevel):
                  on_apply: Callable[[Dict[str, str], bool], None],
                  on_close: Callable[[], None]) -> None:
         super().__init__(master)
+        # строим окно скрытым, чтобы оно не мигало в левом верхнем углу
+        self.withdraw()
         self._colors = dict(colors)
         self._config = config
         self.on_apply = on_apply
         self.on_close_callback = on_close
-        self.attributes("-toolwindow", True)
+        self.transient(master)
         self.overrideredirect(True)
         self.resizable(False, False)
         self.configure(background=colors["window"])
@@ -89,13 +92,34 @@ class SettingsDialog(tk.Toplevel):
                    command=self._close, tooltip="Применить и закрыть").pack(side="right")
 
         self._draw_swatches()
-        self.update_idletasks()
-        x = master.winfo_rootx() + max(0, (master.winfo_width() - DIALOG_WIDTH) // 2)
-        y = master.winfo_rooty() + max(0, (master.winfo_height() - DIALOG_HEIGHT) // 2)
-        self.geometry(f"{DIALOG_WIDTH}x{DIALOG_HEIGHT}+{int(x)}+{int(y)}")
+        self._place_center(master)
         self.attributes("-topmost", True)
+        self.deiconify()
         self.lift()
         self.focus_force()
+
+    def _place_center(self, master) -> None:
+        """Ставит диалог по центру главного окна; иначе — по центру экрана."""
+        try:
+            master.update_idletasks()
+        except (tk.TclError, AttributeError):
+            pass
+        rect = win32.window_rect(master) if master is not None else None
+        if rect is None:
+            try:
+                rect = (master.winfo_rootx(), master.winfo_rooty(),
+                        master.winfo_width(), master.winfo_height())
+            except (tk.TclError, AttributeError):
+                rect = None
+        if rect is None or rect[2] <= 1 or rect[3] <= 1:
+            mx = my = 0
+            mw = self.winfo_screenwidth()
+            mh = self.winfo_screenheight()
+        else:
+            mx, my, mw, mh = rect
+        x = mx + max(0, (mw - DIALOG_WIDTH) // 2)
+        y = my + max(0, (mh - DIALOG_HEIGHT) // 2)
+        self.geometry(f"{DIALOG_WIDTH}x{DIALOG_HEIGHT}+{int(x)}+{int(y)}")
 
     # --------------------------------------------------------------------- цвет
     def _draw_swatches(self) -> None:

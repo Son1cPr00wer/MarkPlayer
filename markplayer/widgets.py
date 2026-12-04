@@ -113,6 +113,9 @@ class IconButton(tk.Canvas):
         self.enabled = True
         self._hover = False
         self._pressed = False
+        self._req_w = max(1, int(width))
+        self._req_h = max(1, int(height))
+        self._drawn_size = (0, 0)
         self.tooltip = ToolTip(self, tooltip, {"window": bg if not flat else master.cget("background"),
                                                "text": fg}) if tooltip else None
         self.bind("<Enter>", self._on_enter)
@@ -120,7 +123,14 @@ class IconButton(tk.Canvas):
         self.bind("<ButtonPress-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
         self.bind("<Button-3>", self._on_secondary)
+        # перерисовка по факту реального размера: до map winfo_width() == 1,
+        # из-за чего иконки при старте рисовались в углу крошечными
+        self.bind("<Configure>", self._on_configure)
         self.redraw()
+
+    def _on_configure(self, event) -> None:
+        if (event.width, event.height) != self._drawn_size:
+            self.redraw()
 
     # ------------------------------------------------------------- состояние
     def _on_enter(self, _e=None) -> None:
@@ -189,8 +199,14 @@ class IconButton(tk.Canvas):
     # -------------------------------------------------------------- отрисовка
     def redraw(self) -> None:
         self.delete("all")
-        width = max(1, self.winfo_width())
-        height = max(1, self.winfo_height())
+        # до того как виджет отображён, winfo_width() возвращает 1 — берём заказанный размер
+        width = self.winfo_width()
+        height = self.winfo_height()
+        if width <= 1:
+            width = self._req_w
+        if height <= 1:
+            height = self._req_h
+        self._drawn_size = (self.winfo_width(), self.winfo_height())
         canvas_bg = self.cget("background")
 
         if self.active:

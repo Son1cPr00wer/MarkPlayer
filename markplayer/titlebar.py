@@ -6,6 +6,7 @@ import tkinter as tk
 from typing import Callable, Optional
 
 from .widgets import FlatLabel, IconButton, shift_color
+from . import win32
 
 TITLEBAR_HEIGHT = 30
 ICON_BUTTON = 24
@@ -78,13 +79,22 @@ class TitleBar(tk.Frame):
     # ---------------------------------------------------------------- перетаскивание
     def _drag_start(self, event) -> None:
         toplevel = self.winfo_toplevel()
-        self._drag_offset = (event.x_root - toplevel.winfo_x(),
-                             event.y_root - toplevel.winfo_y())
+        rect = win32.window_rect(toplevel)
+        if rect:
+            x, y = rect[0], rect[1]
+        else:  # запасной путь для не-Windows
+            x, y = toplevel.winfo_rootx(), toplevel.winfo_rooty()
+        self._drag_offset = (event.x_root - x, event.y_root - y)
 
     def _drag_move(self, event) -> None:
         toplevel = self.winfo_toplevel()
         dx, dy = self._drag_offset
-        toplevel.geometry(f"+{event.x_root - dx}+{event.y_root - dy}")
+        x, y = event.x_root - dx, event.y_root - dy
+        rect = win32.window_rect(toplevel)
+        if rect:
+            win32.set_rect(toplevel, x, y, rect[2], rect[3])
+        else:
+            toplevel.geometry(f"+{x}+{y}")
 
     def _drag_end(self, _event) -> None:
         pass

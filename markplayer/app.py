@@ -17,10 +17,20 @@ from .progress import ProgressCanvas
 from .controls import ControlsBar
 from .marklist import MarkListPanel
 from .settingsdialog import SettingsDialog
+from . import win32
 
 BASE_WIDTH = 600
 BASE_HEIGHT = 200
 LIST_HEIGHT = 140
+APP_USER_MODEL_ID = "Son1cPr00wer.MarkPlayer"
+
+
+def resource_path(*parts: str) -> str:
+    """Путь к ресурсу и в исходниках, и в одномфайловой сборке PyInstaller."""
+    base = getattr(sys, "_MEIPASS", None)
+    if base is None:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, *parts)
 
 
 class MarkPlayerApp:
@@ -34,12 +44,13 @@ class MarkPlayerApp:
         self._selected_mark: Optional[Mark] = None
         self._list_visible = False
         self._window_expanded = False
+        self._saved_geometry: Optional[tuple] = None
         self._playing = False
         self._loop_enabled = False
         self._loop_bounds: tuple = (0.0, 0.0)
 
         self.root = tk.Tk()
-        self.root.overrideredirect(True)
+        self.root.withdraw()
         self.root.geometry(f"{BASE_WIDTH}x{BASE_HEIGHT}")
         self.root.configure(background=self.colors["window"])
         self.root.title("MarkPlayer")
@@ -49,7 +60,7 @@ class MarkPlayerApp:
         self._setup_bindings()
 
         self.root.bind("<FocusOut>", self._on_focus_out)
-        self.root.after(150, self._ensure_taskbar_entry)
+        self.root.after(50, self._finalize_window)
 
         # скрыть панель меток по умолчанию
         self.marklist.pack_forget()
@@ -114,9 +125,8 @@ class MarkPlayerApp:
             self.marklist.pack_forget()
             h = BASE_HEIGHT
         # сохраняем позицию окна, меняем только высоту
-        x = self.root.winfo_x()
-        y = self.root.winfo_y()
-        self.root.geometry(f"{self.root.winfo_width()}x{h}+{x}+{y}")
+        x, y, width, _height = self._window_rect()
+        win32.set_rect(self.root, x, y, width, h)
 
     # --------------- привязки плеера и кнопок
 
@@ -373,41 +383,77 @@ class MarkPlayerApp:
         if self._selected_mark and self._selected_mark in self.store.marks:
             self._on_delete_mark(self._selected_mark)
 
-    # ------------------------------------------------------- expand / minimize
-    def _ensure_taskbar_entry(self) -> None:
-        """overrideredirect-окна не видны в таскбаре — добавляем WS_EX_APPWINDOW."""
-        if sys.platform != "win32":
-            return
+    # ------------------------------------------------------- окно / minimize
+    def _finalize_window(self) -> None:
+        """Показывает окно: снимает системную рамку, ставит иконку и центрирует."""
         try:
-            user32 = ctypes.windll.user32
-            hwnd = user32.GetAncestor(self.root.winfo_id(), 2)  # GA_ROOT
-            GWL_EXSTYLE = -20
-            WS_EX_TOOLWINDOW = 0x00000080
-            WS_EX_APPWINDOW = 0x00040000
-            style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            style = (style | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
-            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
-            # перепривязка окна, чтобы таскбар заметил смену стиля
-            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0020)
-        except Exception:
+            self.root.update_idletasks()
+        except tk.TclError:
+            return
+        # иконка нужна и окну, и записи в панели задач
+        try:
+            icon = resource_path("resources", "app.ico")
+            if os.path.exists(icon):
+                self.root.iconbitmap(default=icon)
+        except (tk.TclError, OSError):
             pass
-        self.root.focus_force()
+
+        if not win32.is_supported():
+            self.root.overrideredirect(True)
+
+        self.root.deiconify()
+        try:
+            self.root.update_idletasks()
+        except tk.TclError:
+            return
+
+        if win32.is_supported():
+            # обычный top-level без рамки: остаётся в таскбаре и Alt+Tab
+            win32.make_frameless(self.root)
+            win32.ensure_taskbar(self.root)
+
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        x = max(0, (screen_w - BASE_WIDTH) // 2)
+        y = max(0, (screen_h - BASE_HEIGHT) // 3)
+        # после снятия рамки Tk путается в координатах — задаём прямоугольник через Win32
+        win32.set_rect(self.root, x, y, BASE_WIDTH, BASE_HEIGHT)
+        self.root.lift()
+        try:
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+
+    def _window_rect(self) -> tuple:
+        """Реальный прямоугольник окна (x, y, width, height)."""
+        rect = win32.window_rect(self.root)
+        if rect:
+            return rect
+        return (self.root.winfo_x(), self.root.winfo_y(),
+                self.root.winfo_width(), self.root.winfo_height())
 
     def _toggle_expand(self, expanded: bool) -> None:
-        self._window_expanded = expanded
+        """Растянуть по ширине экрана, прилипнув к левой границе (и вернуть обратно)."""
         screen_w = self.root.winfo_screenwidth()
+        x, y, width, height = self._window_rect()
         if expanded:
-            self.root.geometry(f"{screen_w}x{self.root.winfo_height()}")
+            if not self._window_expanded:
+                self._saved_geometry = (x, width)
+            win32.set_rect(self.root, 0, y, screen_w, height)
         else:
-            self.root.geometry(f"{BASE_WIDTH}x{BASE_HEIGHT}")
+            saved_x, saved_width = self._saved_geometry or (
+                max(0, (screen_w - BASE_WIDTH) // 2), BASE_WIDTH)
+            saved_x = max(0, min(int(saved_x), max(0, screen_w - int(saved_width))))
+            win32.set_rect(self.root, int(saved_x), y, int(saved_width), height)
+        self._window_expanded = expanded
         self.titlebar.set_expanded(expanded)
 
     def _minimize(self) -> None:
-        try:
-            hwnd = ctypes.windll.user32.GetAncestor(self.root.winfo_id(), 2)
-            ctypes.windll.user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
-        except Exception:
-            self.root.withdraw()
+        if not win32.minimize(self.root):
+            try:
+                self.root.iconify()
+            except tk.TclError:
+                pass
 
     def _quit(self) -> None:
         self._auto_save()
@@ -441,13 +487,13 @@ class MarkPlayerApp:
 
 def run() -> None:
     """Запуск MarkPlayer."""
+    if sys.platform == "win32":
+        # своя иконка и группировка в панели задач
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+        except Exception:
+            pass
     app = MarkPlayerApp()
-    app.root.update_idletasks()
-    screen_w = app.root.winfo_screenwidth()
-    screen_h = app.root.winfo_screenheight()
-    x = (screen_w - BASE_WIDTH) // 2
-    y = max(0, (screen_h - BASE_HEIGHT) // 3)
-    app.root.geometry(f"{BASE_WIDTH}x{BASE_HEIGHT}+{x}+{y}")
     app._update_progress_ui()
     app.root.mainloop()
 
