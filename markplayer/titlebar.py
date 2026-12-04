@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from bisect import bisect_left, bisect_right
 from tkinter import font as tkfont
 from typing import Callable, Optional
 
@@ -13,31 +14,37 @@ TITLEBAR_HEIGHT = 30
 ICON_BUTTON = 24
 ICON_SIZE = 17
 TICKER_HEIGHT = 20
+TICKER_WIDTH = 214        # фиксированная длина поля с названием (~220 с рамкой)
+TICKER_GAP_PX = 45        # отступ справа до кнопки «Свернуть»
 TICKER_SPEED_MS = 40      # шаг анимации
 TICKER_STEP = 1           # пикселей за шаг
-TICKER_PAUSE_MS = 1400    # пауза перед началом прокрутки
+TICKER_PAUSE_MS = 1400    # пауза перед первым запуском
+TICKER_TAIL_LETTERS = 7   # сколько букв предыдущей копии ещё видно при старте новой
 
 
 class TrackTicker(tk.Canvas):
     """Поле с обводкой: «Исполнитель — Название», прокрутка справа налево.
 
-    Текст обрезается по границам поля вручную (Canvas не умеет клиппинг):
-    рисуется только та часть строки, что попадает внутрь обводки.
+    Canvas не умеет клиппинг, поэтому каждая видимая копия рисуется как
+    обрезанная по границам поля подстрока. Копии идут с зазором в
+    ``TICKER_TAIL_LETTERS`` букв, поэтому строка бежит непрерывно.
     """
 
     def __init__(self, master, colors) -> None:
-        super().__init__(master, height=TICKER_HEIGHT, bd=0, takefocus=0,
-                         highlightthickness=1,
+        super().__init__(master, height=TICKER_HEIGHT, width=TICKER_WIDTH,
+                         bd=0, takefocus=0, highlightthickness=1,
                          highlightbackground=shift_color(colors["window"], 38),
                          background=colors["window"])
         self._colors = dict(colors)
         self._text = ""
         self._font_spec = ("Segoe UI", 9)
         self._font = tkfont.Font(family="Segoe UI", size=9)
+        self._char_x: list = [0]      # x-координата начала каждого символа
+        self._text_width = 0.0
         self._offset = 0.0
+        self._period = 0.0
         self._job = None
         self._pause_job = None
-        self._item = None
         self.bind("<Configure>", lambda _e: self._restart())
 
     # ------------------------------------------------------------------ текст
@@ -53,60 +60,73 @@ class TrackTicker(tk.Canvas):
                        highlightbackground=shift_color(colors["window"], 38))
         self._restart()
 
-    # --------------------------------------------------------------- отрисовка
-    def _visible_slice(self, width: int):
-        """Подстрока и её левый отступ, видимые при текущем сдвиге."""
-        pad = 6
-        view_left = self._offset
-        view_width = max(10, width - pad * 2)
-        view_right = view_left + view_width
-        start = 0
-        while start < len(self._text) and self._font.measure(self._text[: start + 1]) <= view_left:
-            start += 1
-        end = start
-        while end < len(self._text) and self._font.measure(self._text[: end + 1]) <= view_right:
-            end += 1
-        prefix = self._font.measure(self._text[:start]) if start else 0
-        x = pad + prefix - view_left
-        return self._text[start:end], x, view_right
-
+    # --------------------------------------------------------------- анимация
     def _restart(self) -> None:
         self._cancel_jobs()
         self.delete("all")
         self._offset = 0.0
-        self._item = None
+        self._period = 0.0
         if not self._text:
             return
         width = self.winfo_width()
         height = self.winfo_height()
         if width <= 1 or height <= 1:
-            return                      # ждём <Configure>
-        text_width = self._font.measure(self._text)
-        if text_width <= width - 12:
-            # текст помещается — центрируем и не прокручиваем
-            self._item = self.create_text(
-                width // 2, height // 2, text=self._text, anchor="center",
-                fill=self._colors["text"], font=self._font_spec,
-            )
+            return                       # ждём <Configure>
+        # позиции символов считаем один раз на текст
+        self._char_x = [0.0]
+        for index in range(1, len(self._text) + 1):
+            self._char_x.append(float(self._font.measure(self._text[:index])))
+        self._text_width = self._char_x[-1]
+        if self._text_width <= width - 12:
+            # текст помещается — показываем одну копию по центру
+            self.create_text(width // 2, height // 2, text=self._text,
+                             anchor="center", fill=self._colors["text"],
+                             font=self._font_spec)
             return
-        self._draw_scrolled(width, height)
+        average = self._text_width / max(1, len(self._text))
+        gap = max(24.0, TICKER_TAIL_LETTERS * average)
+        self._period = self._text_width + gap
+        self._draw()
         self._pause_job = self.after(TICKER_PAUSE_MS, self._tick)
 
-    def _draw_scrolled(self, width: int, height: int) -> None:
-        if self._item is not None:
-            self.delete(self._item)
-        visible, x, view_right = self._visible_slice(width)
-        self._item = self.create_text(
-            x, height // 2, text=visible, anchor="w",
-            fill=self._colors["text"], font=self._font_spec,
-        )
-        # страховка: любой глиф за правой границей скрываем под фоном
-        if self.bbox(self._item) and self.bbox(self._item)[2] > view_right:
-            self.itemconfigure(self._item, width=max(1, int(view_right - x)))
+    def _draw(self) -> None:
+        """Рисует все видимые копии строки, обрезанные по границам поля."""
+        self.delete("all")
+        if not self._text or self._period <= 0:
+            return
+        width = self.winfo_width()
+        height = self.winfo_height()
+        pad = 6
+        base = self._offset % self._period
+        x = pad - base
+        copies = 0
+        while x < width and copies < 8:
+            self._draw_copy(x, width, height)
+            x += self._period
+            copies += 1
+
+    def _draw_copy(self, x0: float, width: int, height: int) -> None:
+        """Одна копия текста с левым краем x0; рисуются только целые видимые символы."""
+        total = self._text_width
+        edge = 2.0
+        if x0 + total <= edge or x0 >= width - edge:
+            return
+        # видимая область в координатах текста (не заходя за обводку)
+        lo = max(0.0, edge - x0)
+        hi = min(total, (width - edge) - x0)
+        if hi <= lo:
+            return
+        start = bisect_left(self._char_x, lo)
+        end = bisect_right(self._char_x, hi) - 1
+        if end <= start:
+            return
+        self.create_text(x0 + self._char_x[start], height // 2,
+                         text=self._text[start:end], anchor="w",
+                         fill=self._colors["text"], font=self._font_spec)
 
     def _tick(self) -> None:
         self._pause_job = None
-        if not self._text:
+        if not self._text or self._period <= 0:
             return
         try:
             if not self.winfo_exists() or not self.winfo_viewable():
@@ -114,16 +134,8 @@ class TrackTicker(tk.Canvas):
                 return
         except tk.TclError:
             return
-        width = self.winfo_width()
-        height = self.winfo_height()
-        text_width = self._font.measure(self._text)
         self._offset += TICKER_STEP
-        if self._offset >= text_width:
-            self._offset = 0.0
-            self._draw_scrolled(width, height)
-            self._pause_job = self.after(TICKER_PAUSE_MS, self._tick)
-            return
-        self._draw_scrolled(width, height)
+        self._draw()
         self._job = self.after(TICKER_SPEED_MS, self._tick)
 
     def _cancel_jobs(self) -> None:
@@ -173,9 +185,10 @@ class TitleBar(tk.Frame):
         self.minimize_button.pack(side="right", padx=1)
         self.right_buttons = [self.minimize_button, self.expand_button, self.close_button]
 
-        # поле с исполнителем и названием — по центру между настройками и «свернуть»
+        # поле с исполнителем и названием — фиксированной длины справа,
+        # с постоянным отступом от кнопки «Свернуть»
         self.ticker = TrackTicker(self, colors)
-        self.ticker.pack(side="left", fill="x", expand=True, padx=(6, 6), pady=5)
+        self.ticker.pack(side="right", padx=(0, TICKER_GAP_PX), pady=5)
 
         for widget in (self, self.title_label):
             widget.bind("<ButtonPress-1>", self._drag_start, add="+")

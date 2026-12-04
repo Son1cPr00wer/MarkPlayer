@@ -42,9 +42,10 @@ class MarkRow(tk.Frame):
                                    font=("Consolas", 10, "bold"))
         self.time_label.pack(side="left", padx=(8, 4))
 
-        self.delete_button = IconButton(self, icon="cross", width=22, height=ROW_HEIGHT - 10,
-                                        icon_size=12, radius=5, bg="#d64545", fg="#ffffff",
-                                        active_bg="#ff6b6b", tooltip="Удалить метку")
+        self.delete_button = IconButton(self, icon="cross", width=24, height=18,
+                                        icon_size=11, radius=4, bg="#d64545", fg="#ffffff",
+                                        active_bg="#ff6b6b", tooltip="Удалить метку",
+                                        outline_color="#000000")
         self.delete_button.pack(side="right", padx=(ICON_PAD, 8))
 
         self.color_button = tk.Canvas(self, width=20, height=ROW_HEIGHT - 12, bd=0,
@@ -71,6 +72,8 @@ class MarkRow(tk.Frame):
 
         self.delete_button.command = self._delete
         self.color_button.bind("<Button-1>", lambda _e: self._pick_color())
+        # размер canvas становится известен только после размещения — перерисовываем
+        self.color_button.bind("<Configure>", lambda _e: self._draw_swatch())
         self.check_button.command = self._commit
         self.entry.bind("<Return>", lambda _e: self._commit())
         self.entry.bind("<Escape>", lambda _e: self.cancel_edit())
@@ -108,10 +111,15 @@ class MarkRow(tk.Frame):
     def _draw_swatch(self) -> None:
         canvas = self.color_button
         canvas.delete("all")
-        w = max(10, canvas.winfo_width())
-        h = max(10, canvas.winfo_height())
+        w = canvas.winfo_width()
+        h = canvas.winfo_height()
+        if w <= 1:
+            w = 20
+        if h <= 1:
+            h = ROW_HEIGHT - 12
         color = self.mark.color or self._colors["mark"]
-        round_rect(canvas, 1, 1, w - 2, h - 2, 4, fill=color, outline=shift_color(color, 50))
+        round_rect(canvas, 1, 1, w - 1, h - 1, 4, fill=color,
+                   outline=shift_color(color, 50))
 
     def refresh(self, mark: Optional[Mark] = None) -> None:
         if mark is not None:

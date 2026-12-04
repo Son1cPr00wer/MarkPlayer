@@ -10,12 +10,13 @@ from .widgets import IconButton, shift_color
 CONTROLS_HEIGHT = 34
 BUTTON_SIZE = 28
 # Доступные замедления: слайдер прилипает к этим значениям
-SPEED_STEPS: List[float] = [0.25, 0.5, 0.75]
+SPEED_STEPS: List[float] = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
 NORMAL_SPEED = 1.0
-SPEED_LABELS = {0.25: "x0.25", 0.5: "x0.5", 0.75: "x0.75", 1.0: "x1"}
-POPUP_WIDTH = 168
-POPUP_HEIGHT = 56
-POPUP_PAD = 22
+SPEED_LABELS = {0.3: "x0.3", 0.4: "x0.4", 0.5: "x0.5", 0.6: "x0.6",
+                0.7: "x0.7", 0.8: "x0.8", 0.9: "x0.9", 1.0: "x1"}
+POPUP_WIDTH = 250
+POPUP_HEIGHT = 54
+POPUP_PAD = 16
 
 
 def snap_speed(value: float) -> float:
@@ -24,7 +25,7 @@ def snap_speed(value: float) -> float:
 
 
 def next_slow_speed(current: float) -> float:
-    """Следующее замедление по кругу: 0.25 -> 0.5 -> 0.75 -> 0.25."""
+    """Следующее замедление по кругу: 0.3 -> 0.4 -> ... -> 0.9 -> 0.3."""
     for index, value in enumerate(SPEED_STEPS):
         if abs(value - current) < 1e-6:
             return SPEED_STEPS[(index + 1) % len(SPEED_STEPS)]
@@ -32,11 +33,12 @@ def next_slow_speed(current: float) -> float:
 
 
 class SpeedPopup(tk.Toplevel):
-    """Выпадающий слайдер замедления с прилипанием к 0.25 / 0.5 / 0.75."""
+    """Выпадающий слайдер замедления с прилипанием к шагам из SPEED_STEPS."""
 
     def __init__(self, master, colors, value: float,
                  on_change: Callable[[float], None],
-                 on_close: Optional[Callable[[], None]] = None) -> None:
+                 on_close: Optional[Callable[[], None]] = None,
+                 anchor_widget=None) -> None:
         super().__init__(master)
         self.withdraw()
         self.overrideredirect(True)
@@ -46,6 +48,7 @@ class SpeedPopup(tk.Toplevel):
         self._on_change = on_change
         self._on_close = on_close
         self._dragging = False
+        self._closed = False
 
         self.canvas = tk.Canvas(self, width=POPUP_WIDTH, height=POPUP_HEIGHT,
                                 highlightthickness=1, bd=0,
@@ -56,26 +59,24 @@ class SpeedPopup(tk.Toplevel):
         self.canvas.bind("<B1-Motion>", self._on_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.bind("<Escape>", lambda _e: self.close())
-        self.bind("<FocusOut>", lambda _e: self.close())
 
         self.redraw()
-        self._place_below(master)
+        self._place_under(anchor_widget or master)
         self.deiconify()
         self.lift()
-        self.focus_force()
 
     # ------------------------------------------------------------- геометрия
-    def _place_below(self, master) -> None:
+    def _place_under(self, anchor) -> None:
+        """Ставит слайдер точно под кнопкой скорости."""
         try:
-            master.update_idletasks()
-            x = master.winfo_rootx() + (master.winfo_width() - POPUP_WIDTH) // 2
-            y = master.winfo_rooty() + master.winfo_height() + 4
+            anchor.update_idletasks()
+            ax = anchor.winfo_rootx()
+            aw = anchor.winfo_width()
+            ay = anchor.winfo_rooty() + anchor.winfo_height() + 3
+            x = ax + aw // 2 - POPUP_WIDTH // 2
             screen_w = self.winfo_screenwidth()
-            if x + POPUP_WIDTH > screen_w - 4:
-                x = screen_w - POPUP_WIDTH - 4
-            if x < 4:
-                x = 4
-            self.geometry(f"{POPUP_WIDTH}x{POPUP_HEIGHT}+{int(x)}+{int(y)}")
+            x = max(4, min(x, screen_w - POPUP_WIDTH - 4))
+            self.geometry(f"{POPUP_WIDTH}x{POPUP_HEIGHT}+{int(x)}+{int(ay)}")
         except tk.TclError:
             pass
 
@@ -123,6 +124,8 @@ class SpeedPopup(tk.Toplevel):
 
     def _on_release(self, _event) -> None:
         self._dragging = False
+        # выбрали скорость — слайдер сразу прячется
+        self.close()
 
     def _apply(self, speed: float) -> None:
         if abs(speed - self._value) < 1e-9:
@@ -156,10 +159,11 @@ class ControlsBar(tk.Frame):
         self.play_button.pack(side="left", padx=1)
         self.stop_button = self._make("stop", "Стоп")
         self.stop_button.pack(side="left", padx=1)
-        self.slow_button = self._make_wide("x0.25", "Замедление")
+        self.slow_button = self._make_wide("x0.3", "Замедление")
         self.slow_button.pack(side="left", padx=1)
         self.reset_button = self._make_wide("x1", "Сброс скорости", width=34)
         self.reset_button.pack(side="left", padx=1)
+        self.reset_button.set_active(True)   # по умолчанию играем на x1
         self.loop_button = self._make("loop", "Зациклить")
         self.loop_button.pack(side="left", padx=1)
         self.mark_button = self._make("flag", "Метка")
@@ -211,14 +215,39 @@ class ControlsBar(tk.Frame):
             return
         self._popup = SpeedPopup(self.winfo_toplevel(), self._colors, self._slow_speed,
                                  on_change=self._on_popup_speed,
-                                 on_close=self._popup_closed)
+                                 on_close=self._popup_closed,
+                                 anchor_widget=self.slow_button)
+        self._bind_outside_click()
+
+    def _bind_outside_click(self) -> None:
+        self._outside_click_id = self.winfo_toplevel().bind(
+            "<Button-1>", self._maybe_close_popup, add="+")
+
+    def _maybe_close_popup(self, event) -> None:
+        popup = self._popup
+        if popup is None or not popup.winfo_exists():
+            return
+        # клик по самому слайдеру обрабатывает сам слайдер
+        if str(event.widget).startswith(str(popup)) or event.widget is popup.canvas:
+            return
+        if event.widget is self.slow_button:
+            return
+        popup.close()
 
     def _popup_closed(self) -> None:
         self._popup = None
+        try:
+            toplevel = self.winfo_toplevel()
+            if getattr(self, "_outside_click_id", None):
+                toplevel.unbind("<Button-1>", self._outside_click_id)
+                self._outside_click_id = None
+        except tk.TclError:
+            pass
 
     def _on_popup_speed(self, speed: float) -> None:
         self._slow_speed = speed
         self.slow_button.set_text(SPEED_LABELS[speed])
+        self.mark_slow_active(True)
         self._on_speed_change(speed)
 
     @property

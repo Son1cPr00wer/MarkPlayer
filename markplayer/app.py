@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox
 from typing import Dict, Optional
 
 from .audio import AudioPlayer
-from .config import Config
+from .config import Config, random_mark_color
 from .marks import MIN_MARK_DURATION, Mark, MarkStore, marks_path_for
 from .metadata import TrackInfo, read_track_info
 from .titlebar import TitleBar
@@ -240,7 +240,10 @@ class MarkPlayerApp:
         self._update_progress_ui()
         self._refresh_marks()
         self.controls.set_enabled(True)
-        # исполнитель и название — в центральное поле шапки
+        # новый файл всегда начинается с обычной скорости x1
+        self.controls.mark_slow_active(False)
+        self.player.set_speed(1.0)
+        # исполнитель и название — в поле шапки
         info = read_track_info(path)
         self.titlebar.set_track(info.display)
 
@@ -363,7 +366,9 @@ class MarkPlayerApp:
                      end_set: bool = False) -> Optional[Mark]:
         if not self.player.loaded:
             return None
-        color = self.colors["mark"]
+        # каждая новая метка получает свой случайный цвет (не как у предыдущей)
+        previous_color = self.store.marks[-1].color if self.store.marks else None
+        color = random_mark_color(previous_color)
         mark = self.store.add(start, max(0.0, duration), color)
         mark.end_set = end_set
         self._refresh_marks()

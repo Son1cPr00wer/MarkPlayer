@@ -38,54 +38,62 @@ def round_rect(canvas: tk.Canvas, x0, y0, x1, y1, radius, **kwargs):
 class ToolTip:
     """Всплывающая подсказка в стиле окна.
 
-    Появляется через ``DELAY_MS`` после наведения строго над своим виджетом и
-    уходит вместе с курсором — подсказка не «залипает» при прокрутке списка
-    или переносе окна.
+    Появляется через ``DELAY_MS`` после наведения, только если курсор всё ещё
+    над своим виджетом, и уходит вместе с курсором.
     """
 
     DELAY_MS = 2000
     _window: Optional[tk.Toplevel] = None
-    _job: Optional[str] = None
+    _owner: Optional["ToolTip"] = None
 
     def __init__(self, widget: tk.Widget, text: str, colors=None) -> None:
         self.widget = widget
         self.text = text
         self.colors = colors or {}
-        self._pointer = (0, 0)
+        self._job: Optional[str] = None
+        self._shown = False
         widget.tooltip = self
         widget.bind("<Enter>", self._schedule, add="+")
-        widget.bind("<Motion>", self._track, add="+")
+        widget.bind("<Motion>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
 
-    def _track(self, event) -> None:
-        self._pointer = (event.x_root, event.y_root)
-
-    def _schedule(self, event=None) -> None:
-        if event is not None and getattr(event, "x_root", None) is not None:
-            self._pointer = (event.x_root, event.y_root)
-        self._cancel_job()
-        ToolTip._job = self.widget.after(ToolTip.DELAY_MS, self._show)
-
-    @staticmethod
-    def _cancel_job() -> None:
-        if ToolTip._job:
-            try:
-                ToolTip._job.after_cancel(ToolTip._job)
-            except Exception:
-                pass
-            ToolTip._job = None
-
-    def _pointer_inside(self) -> bool:
-        x, y = self._pointer
+    # ------------------------------------------------------------ планирование
+    def _schedule(self, _event=None) -> None:
+        self._cancel()
         try:
-            under = self.widget.winfo_containing(x, y)
-        except (tk.TclError, KeyError):
+            self._job = self.widget.after(ToolTip.DELAY_MS, self._show)
+        except tk.TclError:
+            self._job = None
+
+    def _cancel(self) -> None:
+        if self._job is not None:
+            try:
+                self.widget.after_cancel(self._job)
+            except (tk.TclError, ValueError):
+                pass
+            self._job = None
+        if self._shown:
+            self._shown = False
+            if ToolTip._owner is self:
+                ToolTip.hide_all()
+
+    # ------------------------------------------------------------------ показ
+    def _pointer_inside(self) -> bool:
+        """Курсор действительно над этим виджетом."""
+        try:
+            px, py = self.widget.winfo_pointerxy()
+        except tk.TclError:
             return False
-        return under is self.widget
+        left = self.widget.winfo_rootx()
+        top = self.widget.winfo_rooty()
+        right = left + self.widget.winfo_width()
+        bottom = top + self.widget.winfo_height()
+        return left <= px < right and top <= py < bottom
 
     def _show(self) -> None:
-        ToolTip._job = None
+        self._job = None
         if not self.text:
             return
         try:
@@ -94,9 +102,13 @@ class ToolTip:
         except tk.TclError:
             return
         if not self._pointer_inside():
+            # курсор ушёл — ждём следующего наведения
             return
-        x, y = self._pointer
-        ToolTip._hide()
+        ToolTip.hide_all()
+        try:
+            x, y = self.widget.winfo_pointerxy()
+        except tk.TclError:
+            return
         win = tk.Toplevel(self.widget)
         win.wm_overrideredirect(True)
         win.attributes("-topmost", True)
@@ -108,30 +120,40 @@ class ToolTip:
                          font=("Segoe UI", 8), padx=6, pady=2)
         label.pack()
         win.update_idletasks()
-        # ставим подсказку под курсором, прижимая к краям экрана
-        width = win.winfo_width()
-        height = win.winfo_height()
-        pos_x = min(x + 12, win.winfo_screenwidth() - width - 4)
+        width = max(1, win.winfo_reqwidth())
+        height = max(1, win.winfo_reqheight())
+        pos_x = min(x + 12, self.widget.winfo_screenwidth() - width - 4)
         pos_y = y + 20
-        if pos_y + height > win.winfo_screenheight() - 4:
+        if pos_y + height > self.widget.winfo_screenheight() - 4:
             pos_y = y - height - 12
-        win.wm_geometry(f"+{max(4, pos_x)}+{max(4, pos_y)}")
+        win.geometry(f"{width}x{height}+{max(4, int(pos_x))}+{max(4, int(pos_y))}")
+        win.update_idletasks()
         ToolTip._window = win
+        ToolTip._owner = self
+        self._shown = True
 
+    # -------------------------------------------------------------- скрытие
     @staticmethod
     def hide_all() -> None:
-        ToolTip._cancel_job()
-        ToolTip._hide()
-
-    @staticmethod
-    def _hide(_event=None) -> None:
-        ToolTip._cancel_job()
         if ToolTip._window is not None:
             try:
                 ToolTip._window.destroy()
             except tk.TclError:
                 pass
             ToolTip._window = None
+        if ToolTip._owner is not None:
+            ToolTip._owner._shown = False
+            ToolTip._owner = None
+
+    def _hide(self, _event=None) -> None:
+        """Скрывает уже показанную подсказку.
+
+        Планирование нового показа не отменяем: Tk присылает <Leave> и при
+        перерисовке/активации окна, когда курсор не сдвинулся. Что курсор
+        действительно ушёл, проверит ``_show`` по реальным координатам.
+        """
+        if ToolTip._owner is self:
+            ToolTip.hide_all()
 
 
 class IconButton(tk.Canvas):
@@ -142,7 +164,8 @@ class IconButton(tk.Canvas):
                  icon_size: int = 16, bg: str = "#40444b", fg: str = "#e6e6e6",
                  active_bg: str = "#4a9eff", flat: bool = False, radius: int = 6,
                  tooltip: str = "", on_secondary: Optional[Callable] = None,
-                 font: tuple = ("Segoe UI", 9, "bold")) -> None:
+                 font: tuple = ("Segoe UI", 9, "bold"),
+                 outline_color: Optional[str] = None) -> None:
         super().__init__(master, width=width, height=height,
                          highlightthickness=0, bd=0, takefocus=0,
                          background=master.cget("background"))
@@ -157,6 +180,7 @@ class IconButton(tk.Canvas):
         self.flat = flat
         self.radius = radius
         self.font = font
+        self.outline_color = outline_color
         self.active = False
         self.enabled = True
         self._hover = False
@@ -166,14 +190,15 @@ class IconButton(tk.Canvas):
         self._drawn_size = (0, 0)
         self.tooltip = ToolTip(self, tooltip, {"window": bg if not flat else master.cget("background"),
                                                "text": fg}) if tooltip else None
-        self.bind("<Enter>", self._on_enter)
-        self.bind("<Leave>", self._on_leave)
-        self.bind("<ButtonPress-1>", self._on_press)
-        self.bind("<ButtonRelease-1>", self._on_release)
-        self.bind("<Button-3>", self._on_secondary)
+        # add="+" — не затирать биндинги подсказки на те же события
+        self.bind("<Enter>", self._on_enter, add="+")
+        self.bind("<Leave>", self._on_leave, add="+")
+        self.bind("<ButtonPress-1>", self._on_press, add="+")
+        self.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self.bind("<Button-3>", self._on_secondary, add="+")
         # перерисовка по факту реального размера: до map winfo_width() == 1,
         # из-за чего иконки при старте рисовались в углу крошечными
-        self.bind("<Configure>", self._on_configure)
+        self.bind("<Configure>", self._on_configure, add="+")
         self.redraw()
 
     def _on_configure(self, event) -> None:
@@ -209,7 +234,6 @@ class IconButton(tk.Canvas):
             inside = (0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height())
             if inside:
                 self.on_secondary()
-
     def set_active(self, value: bool) -> None:
         if self.active != value:
             self.active = value
@@ -276,6 +300,9 @@ class IconButton(tk.Canvas):
         else:
             fill, outline = self.bg, shift_color(self.bg, 26)
 
+        if self.outline_color:
+            outline = self.outline_color
+
         if fill or outline:
             round_rect(self, 1, 1, width - 1, height - 1, self.radius,
                        fill=fill or canvas_bg, outline=outline or (fill or canvas_bg))
@@ -289,15 +316,43 @@ class IconButton(tk.Canvas):
 
         if self.icon and self.text:
             icon_area = max(12, (width - 8) * 0.42)
-            draw_icon(self, self.icon, 4 + icon_area / 2, height / 2, self.icon_size,
-                      color, 1.6)
+            items = draw_icon(self, self.icon, 4 + icon_area / 2, height / 2,
+                              self.icon_size, color, 1.6)
+            self._center_items(items, 4 + icon_area / 2, height / 2)
             rest = width - 8 - icon_area
-            self.create_text(6 + icon_area + rest / 2, height / 2, text=self.text,
-                             fill=color, font=self.font)
+            self._center_text(6 + icon_area + rest / 2, height / 2, self.text, color)
         elif self.icon:
-            draw_icon(self, self.icon, width / 2, height / 2, self.icon_size, color, 1.6)
+            items = draw_icon(self, self.icon, width / 2, height / 2, self.icon_size,
+                              color, 1.6)
+            self._center_items(items, width / 2, height / 2)
         elif self.text:
-            self.create_text(width / 2, height / 2, text=self.text, fill=color, font=self.font)
+            self._center_text(width / 2, height / 2, self.text, color)
+
+    # ------------------------------------------------------------ выравнивание
+    def _center_items(self, items, cx: float, cy: float) -> None:
+        """Сдвигает нарисованную иконку так, чтобы её bbox был по центру кнопки."""
+        items = [item for item in (items or ()) if item]
+        if not items:
+            return
+        box = None
+        for item in items:
+            b = self.bbox(item)
+            if not b:
+                continue
+            box = b if box is None else (min(box[0], b[0]), min(box[1], b[1]),
+                                         max(box[2], b[2]), max(box[3], b[3]))
+        if not box:
+            return
+        dx = cx - (box[0] + box[2]) / 2
+        dy = cy - (box[1] + box[3]) / 2
+        for item in items:
+            self.move(item, dx, dy)
+
+    def _center_text(self, cx: float, cy: float, text: str, color: str) -> None:
+        item = self.create_text(0, 0, text=text, fill=color, font=self.font)
+        box = self.bbox(item)
+        if box:
+            self.move(item, cx - (box[0] + box[2]) / 2, cy - (box[1] + box[3]) / 2)
 
 
 class FlatLabel(tk.Label):

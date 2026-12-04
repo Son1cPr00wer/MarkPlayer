@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 DEFAULT_COLORS: Dict[str, str] = {
     # фон окна и шапки (шапка всегда совпадает с фоном окна)
@@ -36,6 +37,20 @@ COLOR_LABELS: Dict[str, str] = {
     "text": "Цвет текста",
     "mark": "Цвет новых меток",
 }
+
+# Палитра для случайного цвета новых меток: различимые, достаточно насыщенные
+# оттенки, на которых читается и чёрный, и белый текст.
+MARK_PALETTE = (
+    "#e57373", "#f06292", "#ba68c8", "#9575cd", "#7986cb", "#64b5f6",
+    "#4fc3f7", "#4dd0e1", "#4db6ac", "#81c784", "#aed581", "#ffb74d",
+    "#ff8a65", "#a1887f",
+)
+
+
+def random_mark_color(exclude: Optional[str] = None) -> str:
+    """Случайный цвет метки; не совпадает с ``exclude`` (цветом предыдущей)."""
+    choices = [c for c in MARK_PALETTE if c.lower() != (exclude or "").lower()]
+    return random.choice(choices or list(MARK_PALETTE))
 
 FILE_FILTER = ("Аудио файлы", "*.mp3 *.wav *.ogg *.flac *.m4a")
 MARK_FILTER = ("Метки MarkPlayer", "*_marks.xml *.xml")
