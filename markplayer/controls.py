@@ -5,24 +5,142 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Callable, List, Optional
 
-from .widgets import IconButton
+from .widgets import IconButton, shift_color
 
 CONTROLS_HEIGHT = 34
 BUTTON_SIZE = 28
-SPEED_STEPS: List[float] = [0.25, 0.5, 1.0]
-SPEED_LABELS = {0.25: "x0.25", 0.5: "x0.5", 1.0: "x1"}
+# Доступные замедления: слайдер прилипает к этим значениям
+SPEED_STEPS: List[float] = [0.25, 0.5, 0.75]
+NORMAL_SPEED = 1.0
+SPEED_LABELS = {0.25: "x0.25", 0.5: "x0.5", 0.75: "x0.75", 1.0: "x1"}
+POPUP_WIDTH = 168
+POPUP_HEIGHT = 56
+POPUP_PAD = 22
 
 
-def next_speed(current: float) -> float:
-    """Следующая скорость по кругу: x0.25 -> x0.5 -> x1 -> x0.25."""
+def snap_speed(value: float) -> float:
+    """Ближайшее допустимое замедление (прилипание слайдера)."""
+    return min(SPEED_STEPS, key=lambda step: abs(step - value))
+
+
+def next_slow_speed(current: float) -> float:
+    """Следующее замедление по кругу: 0.25 -> 0.5 -> 0.75 -> 0.25."""
     for index, value in enumerate(SPEED_STEPS):
         if abs(value - current) < 1e-6:
             return SPEED_STEPS[(index + 1) % len(SPEED_STEPS)]
-    return 1.0
+    return SPEED_STEPS[0]
+
+
+class SpeedPopup(tk.Toplevel):
+    """Выпадающий слайдер замедления с прилипанием к 0.25 / 0.5 / 0.75."""
+
+    def __init__(self, master, colors, value: float,
+                 on_change: Callable[[float], None],
+                 on_close: Optional[Callable[[], None]] = None) -> None:
+        super().__init__(master)
+        self.withdraw()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self._colors = dict(colors)
+        self._value = snap_speed(value)
+        self._on_change = on_change
+        self._on_close = on_close
+        self._dragging = False
+
+        self.canvas = tk.Canvas(self, width=POPUP_WIDTH, height=POPUP_HEIGHT,
+                                highlightthickness=1, bd=0,
+                                background=colors["window"],
+                                highlightbackground=shift_color(colors["window"], 45))
+        self.canvas.pack()
+        self.canvas.bind("<Button-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<Escape>", lambda _e: self.close())
+        self.bind("<FocusOut>", lambda _e: self.close())
+
+        self.redraw()
+        self._place_below(master)
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    # ------------------------------------------------------------- геометрия
+    def _place_below(self, master) -> None:
+        try:
+            master.update_idletasks()
+            x = master.winfo_rootx() + (master.winfo_width() - POPUP_WIDTH) // 2
+            y = master.winfo_rooty() + master.winfo_height() + 4
+            screen_w = self.winfo_screenwidth()
+            if x + POPUP_WIDTH > screen_w - 4:
+                x = screen_w - POPUP_WIDTH - 4
+            if x < 4:
+                x = 4
+            self.geometry(f"{POPUP_WIDTH}x{POPUP_HEIGHT}+{int(x)}+{int(y)}")
+        except tk.TclError:
+            pass
+
+    # --------------------------------------------------------------- шкала
+    def _x_for(self, speed: float) -> float:
+        low, high = SPEED_STEPS[0], SPEED_STEPS[-1]
+        ratio = (speed - low) / (high - low)
+        return POPUP_PAD + ratio * (POPUP_WIDTH - POPUP_PAD * 2)
+
+    def _speed_for(self, x: float) -> float:
+        low, high = SPEED_STEPS[0], SPEED_STEPS[-1]
+        span = max(1.0, POPUP_WIDTH - POPUP_PAD * 2)
+        ratio = min(1.0, max(0.0, (x - POPUP_PAD) / span))
+        return snap_speed(low + ratio * (high - low))
+
+    def redraw(self) -> None:
+        c = self.canvas
+        c.delete("all")
+        colors = self._colors
+        y = 20
+        track = shift_color(colors["window"], 26)
+        c.create_line(POPUP_PAD, y, POPUP_WIDTH - POPUP_PAD, y,
+                      fill=track, width=4, capstyle="round")
+        active_x = self._x_for(self._value)
+        c.create_line(POPUP_PAD, y, active_x, y,
+                      fill=colors["button_active"], width=4, capstyle="round")
+        for step in SPEED_STEPS:
+            sx = self._x_for(step)
+            c.create_line(sx, y - 5, sx, y + 5, fill=shift_color(track, 35), width=1)
+            picked = abs(step - self._value) < 1e-6
+            c.create_text(sx, y + 20, text=SPEED_LABELS[step],
+                          fill=colors["text"] if picked else shift_color(colors["text"], -70),
+                          font=("Segoe UI", 7, "bold" if picked else "normal"))
+        c.create_oval(active_x - 6, y - 6, active_x + 6, y + 6,
+                      fill=colors["button_active"], outline=shift_color(colors["button_active"], 50))
+
+    # ------------------------------------------------------------- события
+    def _on_press(self, event) -> None:
+        self._dragging = True
+        self._apply(self._speed_for(event.x))
+
+    def _on_drag(self, event) -> None:
+        if self._dragging:
+            self._apply(self._speed_for(event.x))
+
+    def _on_release(self, _event) -> None:
+        self._dragging = False
+
+    def _apply(self, speed: float) -> None:
+        if abs(speed - self._value) < 1e-9:
+            return
+        self._value = speed
+        self.redraw()
+        self._on_change(speed)
+
+    def close(self) -> None:
+        if not self.winfo_exists():
+            return
+        if self._on_close:
+            self._on_close()
+        self.destroy()
 
 
 class ControlsBar(tk.Frame):
-    """Play/pause, stop, скорость, loop, «поставить метку здесь», список меток."""
+    """Play/pause, stop, замедление, сброс скорости, loop, метка, список меток."""
 
     def __init__(self, master, colors) -> None:
         super().__init__(master, height=CONTROLS_HEIGHT, background=colors["window"],
@@ -30,21 +148,23 @@ class ControlsBar(tk.Frame):
         self.pack_propagate(False)
         self._colors = dict(colors)
         self._playing = False
-        self._speed_index = len(SPEED_STEPS) - 1  # по умолчанию x1
+        self._slow_speed = SPEED_STEPS[0]
+        self._popup: Optional[SpeedPopup] = None
         self.buttons: List[IconButton] = []
 
-        self.play_button = self._make("play", "Играть / пауза (Пробел)")
+        self.play_button = self._make("play", "Играть/Пауза")
         self.play_button.pack(side="left", padx=1)
-        self.stop_button = self._make("stop", "Стоп (S)")
+        self.stop_button = self._make("stop", "Стоп")
         self.stop_button.pack(side="left", padx=1)
-        self.speed_button = self._make("speed", "Скорость (V)", width=64,
-                                       text=SPEED_LABELS[SPEED_STEPS[self._speed_index]])
-        self.speed_button.pack(side="left", padx=1)
-        self.loop_button = self._make("loop", "Loop: играть по кругу текущую метку (L)")
+        self.slow_button = self._make_wide("x0.25", "Замедление")
+        self.slow_button.pack(side="left", padx=1)
+        self.reset_button = self._make_wide("x1", "Сброс скорости", width=34)
+        self.reset_button.pack(side="left", padx=1)
+        self.loop_button = self._make("loop", "Зациклить")
         self.loop_button.pack(side="left", padx=1)
-        self.mark_button = self._make("flag", "Поставить метку здесь (M)")
+        self.mark_button = self._make("flag", "Метка")
         self.mark_button.pack(side="left", padx=1)
-        self.list_button = self._make("list", "Показать список меток (Tab)")
+        self.list_button = self._make("list", "Список меток")
         self.list_button.pack(side="left", padx=1)
 
         self.time_label = tk.Label(self, text="00:00.00 / 00:00.00", bd=0, relief="flat",
@@ -62,36 +182,67 @@ class ControlsBar(tk.Frame):
         self.buttons.append(button)
         return button
 
+    def _make_wide(self, text: str, tooltip: str, width: int = 56) -> IconButton:
+        button = IconButton(self, icon=None, text=text, command=None, width=width,
+                            height=BUTTON_SIZE, icon_size=15, bg=self._colors["button"],
+                            fg=self._colors["text"], active_bg=self._colors["button_active"],
+                            radius=6, tooltip=tooltip, font=("Segoe UI", 8, "bold"))
+        self.buttons.append(button)
+        return button
+
     # ------------------------------------------------------------------ колбэки
     def bind_commands(self, *, on_play: Callable[[], None], on_stop: Callable[[], None],
-                      on_speed: Callable[[], None], on_loop: Callable[[], None],
-                      on_place_mark: Callable[[], None], on_toggle_list: Callable[[], None]
-                      ) -> None:
+                      on_speed: Callable[[float], None], on_reset_speed: Callable[[], None],
+                      on_loop: Callable[[], None], on_place_mark: Callable[[], None],
+                      on_toggle_list: Callable[[], None]) -> None:
         self.play_button.command = on_play
         self.stop_button.command = on_stop
-        self.speed_button.command = on_speed
+        self.slow_button.command = self._open_speed_popup
+        self.reset_button.command = on_reset_speed
         self.loop_button.command = on_loop
         self.mark_button.command = on_place_mark
         self.list_button.command = on_toggle_list
+        self._on_speed_change = on_speed
 
-    # ------------------------------------------------------------------ состояние
+    # ------------------------------------------------------------------ скорость
+    def _open_speed_popup(self) -> None:
+        if self._popup is not None and self._popup.winfo_exists():
+            self._popup.close()
+            return
+        self._popup = SpeedPopup(self.winfo_toplevel(), self._colors, self._slow_speed,
+                                 on_change=self._on_popup_speed,
+                                 on_close=self._popup_closed)
+
+    def _popup_closed(self) -> None:
+        self._popup = None
+
+    def _on_popup_speed(self, speed: float) -> None:
+        self._slow_speed = speed
+        self.slow_button.set_text(SPEED_LABELS[speed])
+        self._on_speed_change(speed)
+
     @property
     def speed(self) -> float:
-        return SPEED_STEPS[self._speed_index]
+        return self._slow_speed
 
     def cycle_speed(self) -> float:
-        self._speed_index = (self._speed_index + 1) % len(SPEED_STEPS)
-        value = SPEED_STEPS[self._speed_index]
-        self.speed_button.set_text(SPEED_LABELS[value])
-        return value
+        """Горячая клавиша V: следующее замедление по кругу."""
+        speed = next_slow_speed(self._slow_speed)
+        self._slow_speed = speed
+        self.slow_button.set_text(SPEED_LABELS[speed])
+        return speed
 
-    def set_speed_index(self, value: float) -> None:
-        for index, step in enumerate(SPEED_STEPS):
-            if abs(step - value) < 1e-6:
-                self._speed_index = index
-                break
-        self.speed_button.set_text(SPEED_LABELS[SPEED_STEPS[self._speed_index]])
+    def set_speed(self, value: float) -> None:
+        """Запомнить замедление и обновить подпись кнопки замедления."""
+        self._slow_speed = snap_speed(value)
+        self.slow_button.set_text(SPEED_LABELS[self._slow_speed])
 
+    def mark_slow_active(self, slow: bool) -> None:
+        """Подсветить кнопку замедления (slow) либо кнопку сброса скорости."""
+        self.slow_button.set_active(slow)
+        self.reset_button.set_active(not slow)
+
+    # ------------------------------------------------------------------ состояние
     def set_playing(self, playing: bool) -> None:
         self._playing = playing
         self.play_button.set_icon("pause" if playing else "play")
@@ -107,8 +258,8 @@ class ControlsBar(tk.Frame):
         self.time_label.configure(text=f"{_fmt(position)} / {_fmt(duration)}")
 
     def set_enabled(self, enabled: bool) -> None:
-        for button in (self.play_button, self.stop_button, self.speed_button,
-                       self.loop_button, self.mark_button):
+        for button in (self.play_button, self.stop_button, self.slow_button,
+                       self.reset_button, self.loop_button, self.mark_button):
             button.set_enabled(enabled)
 
     # --------------------------------------------------------------------- цвета

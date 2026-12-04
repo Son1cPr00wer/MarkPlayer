@@ -190,6 +190,125 @@ class MarkRow(tk.Frame):
             self._on_delete(self.mark)
 
 
+class StyledScrollbar(tk.Canvas):
+    """Тонкий вертикальный скроллбар в палитре окна (вместо белого системного)."""
+
+    WIDTH = 11
+    ARROW = 9
+
+    def __init__(self, master, colors, command: Callable[..., None]) -> None:
+        super().__init__(master, width=self.WIDTH, highlightthickness=0, bd=0,
+                         background=colors["window"], takefocus=0)
+        self._colors = dict(colors)
+        self._command = command
+        self._first = 0.0
+        self._last = 1.0
+        self._drag_offset = 0
+        self._dragging = False
+        self.bind("<Configure>", lambda _e: self.redraw())
+        self.bind("<Button-1>", self._on_press)
+        self.bind("<B1-Motion>", self._on_drag)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<Enter>", lambda _e: self.redraw())
+        self.bind("<Leave>", lambda _e: self.redraw())
+        self._hover = False
+
+    # ----------------------------------------------------------- интерфейс
+    def set(self, first, last) -> None:
+        self._first = float(first)
+        self._last = float(last)
+        self.redraw()
+
+    # ------------------------------------------------------------ отрисовка
+    def _track(self):
+        width = self.winfo_width()
+        height = max(20, self.winfo_height())
+        left = max(2, width // 2 - 2)
+        right = min(width - 2, width // 2 + 2)
+        return left, right, height
+
+    def _thumb_rect(self):
+        left, right, height = self._track()
+        top = self.ARROW
+        bottom = height - self.ARROW
+        span = max(1, bottom - top)
+        y0 = top + span * self._first
+        y1 = top + span * self._last
+        if y1 - y0 < 18:
+            y1 = min(bottom, y0 + 18)
+        return left, y0, right, y1
+
+    def redraw(self) -> None:
+        self.delete("all")
+        if not self.winfo_exists():
+            return
+        colors = self._colors
+        left, right, height = self._track()
+        arrow_color = shift_color(colors["window"], 70)
+        center_x = (left + right) / 2
+        # стрелки
+        self.create_polygon(center_x - 3, self.ARROW + 1, center_x + 3, self.ARROW + 1,
+                            center_x, self.ARROW - 4, fill=arrow_color, outline="")
+        self.create_polygon(center_x - 3, height - self.ARROW - 1,
+                            center_x + 3, height - self.ARROW - 1,
+                            center_x, height - self.ARROW + 4, fill=arrow_color, outline="")
+        if self._last - self._first >= 0.999:
+            return
+        x0, y0, x1, y1 = self._thumb_rect()
+        base = shift_color(colors["window"], 58)
+        self.create_rectangle(x0, y0, x1 + 1, y1,
+                              fill=shift_color(base, 18) if self._hover else base,
+                              outline="")
+
+    # ------------------------------------------------------------- события
+    def _scroll(self, direction: int) -> None:
+        try:
+            self._command("scroll", direction, "units")
+        except tk.TclError:
+            pass
+
+    def _on_press(self, event) -> None:
+        if event.y < self.ARROW:
+            self._scroll(-1)
+            return
+        if event.y > self.winfo_height() - self.ARROW:
+            self._scroll(1)
+            return
+        x0, y0, x1, y1 = self._thumb_rect()
+        if y0 <= event.y <= y1:
+            self._dragging = True
+            self._drag_offset = event.y - y0
+        else:
+            self._jump(event.y)
+        self.redraw()
+
+    def _jump(self, y: float) -> None:
+        top = self.ARROW
+        bottom = self.winfo_height() - self.ARROW
+        span = max(1, bottom - top)
+        ratio = min(1.0, max(0.0, (y - top) / span))
+        self._command("moveto", str(max(0.0, min(1.0, ratio - (self._last - self._first) / 2))))
+
+    def _on_drag(self, event) -> None:
+        if not self._dragging:
+            return
+        top = self.ARROW
+        bottom = self.winfo_height() - self.ARROW
+        span = max(1, bottom - top)
+        thumb_height = max(18, span * (self._last - self._first))
+        travel = max(1, span - thumb_height)
+        pos = (event.y - self._drag_offset - top) / travel
+        self._command("moveto", str(max(0.0, min(1.0, pos))))
+
+    def _on_release(self, _event) -> None:
+        self._dragging = False
+
+    def set_colors(self, colors: Dict[str, str]) -> None:
+        self._colors = dict(colors)
+        self.configure(background=colors["window"])
+        self.redraw()
+
+
 class MarkListPanel(tk.Frame):
     """Сворачиваемое поле со списком меток и вертикальной прокруткой."""
 
@@ -202,7 +321,7 @@ class MarkListPanel(tk.Frame):
         self.rows: List[MarkRow] = []
 
         self.canvas = tk.Canvas(self, bd=0, highlightthickness=0, background=colors["window"])
-        self.scrollbar = tk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.scrollbar = StyledScrollbar(self, colors, command=self.canvas.yview)
         self.inner = tk.Frame(self.canvas, background=colors["window"])
         self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
@@ -291,5 +410,6 @@ class MarkListPanel(tk.Frame):
         self.configure(background=colors["window"])
         self.canvas.configure(background=colors["window"])
         self.inner.configure(background=colors["window"])
+        self.scrollbar.set_colors(colors)
         for row in self.rows:
             row.apply_colors(colors)

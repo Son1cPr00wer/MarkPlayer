@@ -36,8 +36,14 @@ def round_rect(canvas: tk.Canvas, x0, y0, x1, y1, radius, **kwargs):
 
 
 class ToolTip:
-    """Всплывающая подсказка в стиле окна."""
+    """Всплывающая подсказка в стиле окна.
 
+    Появляется через ``DELAY_MS`` после наведения строго над своим виджетом и
+    уходит вместе с курсором — подсказка не «залипает» при прокрутке списка
+    или переносе окна.
+    """
+
+    DELAY_MS = 2000
     _window: Optional[tk.Toplevel] = None
     _job: Optional[str] = None
 
@@ -45,28 +51,54 @@ class ToolTip:
         self.widget = widget
         self.text = text
         self.colors = colors or {}
+        self._pointer = (0, 0)
         widget.tooltip = self
         widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Motion>", self._track, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
 
-    def _schedule(self, _event=None) -> None:
+    def _track(self, event) -> None:
+        self._pointer = (event.x_root, event.y_root)
+
+    def _schedule(self, event=None) -> None:
+        if event is not None and getattr(event, "x_root", None) is not None:
+            self._pointer = (event.x_root, event.y_root)
+        self._cancel_job()
+        ToolTip._job = self.widget.after(ToolTip.DELAY_MS, self._show)
+
+    @staticmethod
+    def _cancel_job() -> None:
         if ToolTip._job:
             try:
-                self.widget.after_cancel(ToolTip._job)
-            except tk.TclError:
+                ToolTip._job.after_cancel(ToolTip._job)
+            except Exception:
                 pass
-        ToolTip._job = self.widget.after(500, self._show)
+            ToolTip._job = None
+
+    def _pointer_inside(self) -> bool:
+        x, y = self._pointer
+        try:
+            under = self.widget.winfo_containing(x, y)
+        except (tk.TclError, KeyError):
+            return False
+        return under is self.widget
 
     def _show(self) -> None:
-        if not self.text or not self.widget.winfo_exists():
+        ToolTip._job = None
+        if not self.text:
             return
-        x = self.widget.winfo_rootx() + self.widget.winfo_width() // 2
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        try:
+            if not self.widget.winfo_exists() or not self.widget.winfo_viewable():
+                return
+        except tk.TclError:
+            return
+        if not self._pointer_inside():
+            return
+        x, y = self._pointer
         ToolTip._hide()
         win = tk.Toplevel(self.widget)
         win.wm_overrideredirect(True)
-        win.wm_geometry(f"+{int(x)}+{int(y)}")
         win.attributes("-topmost", True)
         bg = self.colors.get("window", "#2f3136")
         fg = self.colors.get("text", "#e6e6e6")
@@ -75,10 +107,25 @@ class ToolTip:
                          highlightbackground=shift_color(bg, 40),
                          font=("Segoe UI", 8), padx=6, pady=2)
         label.pack()
+        win.update_idletasks()
+        # ставим подсказку под курсором, прижимая к краям экрана
+        width = win.winfo_width()
+        height = win.winfo_height()
+        pos_x = min(x + 12, win.winfo_screenwidth() - width - 4)
+        pos_y = y + 20
+        if pos_y + height > win.winfo_screenheight() - 4:
+            pos_y = y - height - 12
+        win.wm_geometry(f"+{max(4, pos_x)}+{max(4, pos_y)}")
         ToolTip._window = win
 
     @staticmethod
+    def hide_all() -> None:
+        ToolTip._cancel_job()
+        ToolTip._hide()
+
+    @staticmethod
     def _hide(_event=None) -> None:
+        ToolTip._cancel_job()
         if ToolTip._window is not None:
             try:
                 ToolTip._window.destroy()

@@ -11,7 +11,8 @@ from typing import Dict, Optional
 
 from .audio import AudioPlayer
 from .config import Config
-from .marks import Mark, MarkStore, marks_path_for
+from .marks import MIN_MARK_DURATION, Mark, MarkStore, marks_path_for
+from .metadata import TrackInfo, read_track_info
 from .titlebar import TitleBar
 from .progress import ProgressCanvas
 from .controls import ControlsBar
@@ -20,8 +21,8 @@ from .settingsdialog import SettingsDialog
 from . import win32
 
 BASE_WIDTH = 600
-BASE_HEIGHT = 200
-LIST_HEIGHT = 140
+BASE_HEIGHT = 122   # стартовая высота; дальше окно подстраивается под содержимое
+LIST_HEIGHT = 136   # высота панели меток с отступами
 APP_USER_MODEL_ID = "Son1cPr00wer.MarkPlayer"
 
 
@@ -90,19 +91,20 @@ class MarkPlayerApp:
             on_mark_click=self._on_mark_click,
             on_add_region=self._on_add_region,
         )
-        self.progress.pack(fill="x", padx=4, pady=(6, 0))
+        self.progress.pack(fill="x", padx=4, pady=(4, 0))
 
         # ---------- Controls ----------
         self.controls = ControlsBar(self.root, self.colors)
         self.controls.bind_commands(
             on_play=self._play_pause,
             on_stop=self._stop,
-            on_speed=self._cycle_speed,
+            on_speed=self._set_slow_speed,
+            on_reset_speed=self._reset_speed,
             on_loop=self._toggle_loop,
             on_place_mark=self._place_mark,
             on_toggle_list=self._toggle_list,
         )
-        self.controls.pack(fill="x", padx=4, pady=4)
+        self.controls.pack(fill="x", padx=4, pady=(4, 0))
 
         # ---------- Mark List ----------
         self.marklist = MarkListPanel(self.root, self.colors)
@@ -119,14 +121,32 @@ class MarkPlayerApp:
 
     def _update_list_visibility(self) -> None:
         if self._list_visible:
-            self.marklist.pack(fill="both", padx=4, pady=2)
-            h = BASE_HEIGHT + LIST_HEIGHT
+            self.marklist.pack(fill="both", padx=4, pady=(2, 2))
         else:
             self.marklist.pack_forget()
-            h = BASE_HEIGHT
+        self.root.update_idletasks()
+        h = self._content_height()
         # сохраняем позицию окна, меняем только высоту
         x, y, width, _height = self._window_rect()
         win32.set_rect(self.root, x, y, width, h)
+
+    def _content_height(self) -> int:
+        """Высота окна по содержимому: без пустого места внизу."""
+        self.root.update_idletasks()
+        height = 0
+        for child in (self.titlebar, self.progress, self.controls, self.marklist):
+            if not child.winfo_manager():
+                continue
+            pady = child.pack_info().get("pady", 0)
+            if isinstance(pady, (tuple, list)):
+                pads = [int(float(v)) for v in pady]
+            else:
+                text = str(pady).strip().strip("()").replace(",", " ")
+                pads = [int(float(v)) for v in text.split()] if text else []
+            pad_top = pads[0] if pads else 0
+            pad_bottom = pads[1] if len(pads) > 1 else pad_top
+            height += child.winfo_reqheight() + pad_top + pad_bottom
+        return max(80, height + 2)  # +2 — нижний отступ окна
 
     # --------------- привязки плеера и кнопок
 
@@ -220,6 +240,9 @@ class MarkPlayerApp:
         self._update_progress_ui()
         self._refresh_marks()
         self.controls.set_enabled(True)
+        # исполнитель и название — в центральное поле шапки
+        info = read_track_info(path)
+        self.titlebar.set_track(info.display)
 
     def _load_marks(self) -> None:
         path = filedialog.askopenfilename(
@@ -244,18 +267,24 @@ class MarkPlayerApp:
         else:
             path = filedialog.asksaveasfilename(
                 title="Сохранить метки",
+                initialfile=os.path.basename(self.store.save_path() or "*_marks.xml"),
                 filetypes=[("Метки MarkPlayer", "*_marks.xml *.xml"), ("Все файлы", "*.*")],
             )
         if path:
             try:
                 self.store.save(path)
-                self._auto_save()
             except Exception as exc:
                 messagebox.showerror("Ошибка сохранения", str(exc), parent=self.root)
 
     def _auto_save(self) -> None:
-        if self.store.dirty and self.player.file_path:
+        """Автосохранение рядом с треком. Никогда не трогает сам аудиофайл."""
+        if not (self.store.dirty and self.player.file_path):
+            return
+        try:
             self.store.save()
+        except Exception:
+            # автосохранение не должно мешать работе плеера
+            pass
 
     # ------------------------------------------------------- воспроизведение
     def _play_pause(self) -> None:
@@ -271,8 +300,20 @@ class MarkPlayerApp:
         self._update_progress_ui()
 
     def _cycle_speed(self) -> None:
+        """Клавиша V: следующее замедление по кругу."""
         speed = self.controls.cycle_speed()
+        self.controls.mark_slow_active(True)
         self.player.set_speed(speed)
+
+    def _set_slow_speed(self, speed: float) -> None:
+        """Выбор замедления из выпадающего слайдера."""
+        self.controls.mark_slow_active(True)
+        self.player.set_speed(speed)
+
+    def _reset_speed(self) -> None:
+        """Кнопка «Сброс скорости» — обычное воспроизведение x1."""
+        self.controls.mark_slow_active(False)
+        self.player.set_speed(1.0)
 
     def _toggle_loop(self) -> None:
         self._loop_enabled = not self._loop_enabled
@@ -298,22 +339,37 @@ class MarkPlayerApp:
         self._create_mark(start, self.store.default_duration(start))
 
     def _on_add_region(self, cursor: float) -> None:
-        """ПКМ: метка-область от предыдущей метки (или начала) до курсора."""
-        previous = self.store.previous_before(cursor)
-        start = previous.start if previous else 0.0
-        if cursor - start <= 0.05:
-            self._create_mark(cursor, self.store.default_duration(cursor))
-            return
-        self._create_mark(start, cursor - start)
+        """ПКМ: окончание зоны метки.
 
-    def _create_mark(self, start: float, duration: float) -> None:
+        Если левее курсора уже есть метка — ставим ей окончание (маленький ▾).
+        Если метки не было — создаём зону от начала трека: большая ▼ в начале,
+        маленькая ▾ на месте клика.
+        """
         if not self.player.loaded:
             return
+        previous = self.store.previous_before(cursor)
+        if previous is None:
+            self._create_mark(0.0, max(MIN_MARK_DURATION, cursor), end_set=True)
+            return
+        previous.duration = max(MIN_MARK_DURATION, cursor - previous.start)
+        previous.end_set = True
+        self.store.dirty = True
+        self._selected_mark = previous
+        self._refresh_marks()
+        self.marklist.select(previous.id)
+        self._auto_save()
+
+    def _create_mark(self, start: float, duration: float,
+                     end_set: bool = False) -> Optional[Mark]:
+        if not self.player.loaded:
+            return None
         color = self.colors["mark"]
         mark = self.store.add(start, max(0.0, duration), color)
+        mark.end_set = end_set
         self._refresh_marks()
         self.marklist.select(mark.id)
         self._auto_save()
+        return mark
 
     def _on_mark_click(self, mark: Mark) -> None:
         self._selected_mark = mark
@@ -414,10 +470,11 @@ class MarkPlayerApp:
 
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
+        height = self._content_height()
         x = max(0, (screen_w - BASE_WIDTH) // 2)
-        y = max(0, (screen_h - BASE_HEIGHT) // 3)
+        y = max(0, (screen_h - height) // 3)
         # после снятия рамки Tk путается в координатах — задаём прямоугольник через Win32
-        win32.set_rect(self.root, x, y, BASE_WIDTH, BASE_HEIGHT)
+        win32.set_rect(self.root, x, y, BASE_WIDTH, height)
         self.root.lift()
         try:
             self.root.focus_force()

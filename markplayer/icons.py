@@ -1,16 +1,56 @@
-"""Векторные иконки, нарисованные прямо на tkinter.Canvas.
+"""Иконки интерфейса.
 
-Векторы вместо шрифтов-эмодзи: иконки не зависят от установленного в системе
-шрифта, чётко масштабируются и перекрашиваются в цвет из настроек.
+Основной набор — символы из системного шрифта (они сглажены ClearType и
+выглядят аккуратно на любом DPI). Векторные рисовалки остаются запасным
+вариантом для платформ без нужных глифов.
 """
 
 from __future__ import annotations
 
 import math
 import tkinter as tk
-from typing import Callable, Dict, Sequence, Tuple
+from typing import Callable, Dict, Optional, Sequence, Tuple
 
 Point = Tuple[float, float]
+
+# Символы из системного шрифта: (глиф, множитель размера, сдвиг по Y в px)
+GLYPHS: Dict[str, Tuple[str, float, float]] = {
+    "open": ("\U0001F5C1", 1.00, 0.0),       # 🗁 папка
+    "load": ("\u2B73", 1.00, 0.0),           # ⭳ стрелка вниз
+    "save": ("\U0001F5AB", 1.00, 0.0),       # 🖫 дискета
+    "settings": ("\u2699", 1.00, 0.0),       # ⚙ шестерёнка
+    "minimize": ("\U0001F5D5", 1.10, -1.0),  # 🗕 свернуть
+    "expand": ("\u2B0C", 1.00, 0.0),         # ⬌ растянуть
+    "narrow": ("\u21E5\u21E4", 0.90, 0.0),   # ⇥⇤ сузить
+    "close": ("\U0001F5D9", 1.05, 0.0),      # 🗙 закрыть
+    "play": ("\u25B6", 0.95, 0.0),           # ▶ играть
+    "pause": ("\u23F8", 0.95, 0.0),          # ⏸ пауза
+    "stop": ("\u23F9", 0.95, 0.0),           # ⏹ стоп
+    "loop": ("\u21BB", 1.00, 0.0),           # ↻ зациклить
+    "flag": ("\u25BC", 0.90, 0.0),           # ▼ метка
+    "list": ("\u2261", 1.10, 0.0),           # ≡ список меток
+    "check": ("\u2713", 1.05, 0.0),          # ✓ сохранить комментарий
+    "cross": ("\u2715", 1.00, 0.0),          # ✕ удалить метку
+}
+
+FONT_CANDIDATES = ("Segoe UI Symbol", "Segoe UI Historic", "Segoe UI", "Arial")
+
+
+def _glyph_font(size: float) -> tuple:
+    return (FONT_CANDIDATES[0], max(7, int(round(size))))
+
+
+def draw_glyph(canvas: tk.Canvas, name: str, cx: float, cy: float, size: float,
+               color: str) -> Tuple:
+    """Рисует символьную иконку с центром в (cx, cy)."""
+    spec = GLYPHS.get(name)
+    if spec is None:
+        return ()
+    glyph, scale, dy = spec
+    return (canvas.create_text(
+        cx, cy + dy, text=glyph, fill=color,
+        font=_glyph_font(size * scale), anchor="center",
+    ),)
 
 
 def _line(canvas: tk.Canvas, x0, y0, x1, y1, color, w):
@@ -108,30 +148,6 @@ def _loop(canvas, s, color, w):  # замкнутый круг из двух с�
           color, w)
 
 
-def mark_banner_points(cx: float, top: float, size: float) -> list:
-    """Точки знака метки: вымпел с V-вырезом сверху и острым низом.
-
-    Общая геометрия для кнопки «поставить метку» и для флажков на прогресс-баре.
-    """
-    half = size * 0.34
-    notch = size * 0.40
-    shoulder = size * 0.70
-    return [
-        (cx - half, top),
-        (cx, top + notch),
-        (cx + half, top),
-        (cx + half, top + shoulder),
-        (cx, top + size),
-        (cx - half, top + shoulder),
-    ]
-
-
-def _flag(canvas, s, color, w):  # знак метки: контурный вымпел с вырезом сверху
-    stroke = max(1.0, s * 0.12)
-    points = mark_banner_points(0.0, -s * 0.48, s * 0.96)
-    _poly(canvas, points, color, stroke)
-
-
 def _list(canvas, s, color, w):  # список меток
     for y in (-s * 0.3, 0, s * 0.3):
         canvas.create_oval(-s * 0.4, y - s * 0.06, -s * 0.28, y + s * 0.06,
@@ -166,7 +182,6 @@ ICONS: Dict[str, Callable] = {
     "pause": _pause,
     "stop": _stop,
     "loop": _loop,
-    "flag": _flag,
     "list": _list,
     "check": _check,
     "cross": _cross,
@@ -177,6 +192,8 @@ ICONS: Dict[str, Callable] = {
 def draw_icon(canvas: tk.Canvas, name: str, cx: float, cy: float, size: float,
               color: str, stroke: float = 1.6) -> Tuple:
     """Рисует иконку ``name`` в центре (cx, cy) и возвращает id созданных items."""
+    if name in GLYPHS:
+        return draw_glyph(canvas, name, cx, cy, size, color)
     painter = ICONS.get(name)
     if painter is None:
         return ()

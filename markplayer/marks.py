@@ -14,6 +14,7 @@ from typing import Iterable, List, Optional
 MARK_SUFFIX = "_marks.xml"
 ROOT_TAG = "marks"
 FORMAT_VERSION = "1"
+MIN_MARK_DURATION = 0.01  # длительность метки-точки, пока не задано окончание зоны
 
 
 @dataclass
@@ -21,17 +22,20 @@ class Mark:
     """Одна закладка: начало, длительность, цвет и комментарий."""
 
     start: float
-    duration: float = 0.0
+    duration: float = MIN_MARK_DURATION
     color: str = "#ff5252"
     comment: str = ""
     id: int = 0
+    # задано ли окончание зоны (ПКМ): влияет на отрисовку и поведение ПКМ
+    end_set: bool = False
 
     @property
     def end(self) -> float:
         return self.start + self.duration
 
     def copy(self) -> "Mark":
-        return Mark(self.start, self.duration, self.color, self.comment, self.id)
+        return Mark(self.start, self.duration, self.color, self.comment, self.id,
+                    self.end_set)
 
 
 def marks_path_for(audio_path: str) -> str:
@@ -54,18 +58,34 @@ class MarkStore:
         self.marks: List[Mark] = []
         self.audio_name: str = ""
         self.audio_duration: float = 0.0
-        self.path: Optional[str] = None
+        self.audio_path: Optional[str] = None  # путь к аудиофайлу (не к меткам!)
+        self.path: Optional[str] = None        # путь к XML меток
         self.dirty: bool = False
         self._next_id = 1
 
     # ------------------------------------------------------------- коллекция
-    def clear(self, path: Optional[str] = None) -> None:
+    def clear(self, audio_path: Optional[str] = None) -> None:
+        """Сбрасывает метки для нового трека.
+
+        ``audio_path`` — путь к аудиофайлу: файл меток рядом с ним
+        (``<имя>_marks.xml``) определяется при сохранении, а не здесь,
+        иначе автосохранение затирало бы сам аудиофайл.
+        """
         self.marks = []
-        self.audio_name = ""
         self.audio_duration = 0.0
-        self.path = path
+        self.audio_path = audio_path
+        self.audio_name = os.path.basename(audio_path) if audio_path else ""
+        self.path = None
         self.dirty = False
         self._next_id = 1
+
+    def save_path(self) -> Optional[str]:
+        """Куда сохранять метки: выбранный XML или рядом с аудиофайлом."""
+        if self.path:
+            return self.path
+        if self.audio_path:
+            return marks_path_for(self.audio_path)
+        return None
 
     def _take_id(self) -> int:
         used = {m.id for m in self.marks}
@@ -96,10 +116,8 @@ class MarkStore:
             self.dirty = True
 
     def default_duration(self, start: float) -> float:
-        """Длительность по умолчанию: до следующей метки либо до конца трека."""
-        following = [m.start for m in self.marks if m.start > start]
-        limit = min(following) if following else self.audio_duration
-        return max(0.0, limit - start)
+        """Длительность метки без заданного окончания зоны — 0.01 с."""
+        return MIN_MARK_DURATION
 
     def previous_before(self, position: float) -> Optional[Mark]:
         """Последняя метка строго левее указанной позиции."""
@@ -152,9 +170,12 @@ class MarkStore:
         )
 
     def save(self, path: Optional[str] = None) -> str:
-        target = path or self.path
+        target = path or self.save_path()
         if not target:
             raise ValueError("Не задан путь для сохранения меток")
+        # страховка: файл меток никогда не должен совпадать с аудиофайлом
+        if self.audio_path and os.path.abspath(target) == os.path.abspath(self.audio_path):
+            raise ValueError("Путь меток совпадает с аудиофайлом — сохранение отменено")
         with open(target, "w", encoding="utf-8") as fh:
             fh.write(self.to_xml())
         self.path = target
@@ -169,19 +190,22 @@ class MarkStore:
         marks: List[Mark] = []
         max_id = 0
         for element in root.findall("mark"):
+            duration = _as_float(element.get("duration"))
             mark = Mark(
                 start=_as_float(element.get("start")),
-                duration=_as_float(element.get("duration")),
+                duration=duration,
                 color=element.get("color") or "#ff5252",
                 comment=(element.text or "").strip(),
                 id=int(_as_float(element.get("id"), 0)),
+                # сохранённая длительность больше «точки» — значит, зона была задана
+                end_set=duration > MIN_MARK_DURATION + 1e-9,
             )
             if mark.id <= 0:
                 mark.id = max_id + 1
             max_id = max(max_id, mark.id)
             marks.append(mark)
         self.marks = marks
-        self.audio_name = root.get("audio") or ""
+        self.audio_name = root.get("audio") or self.audio_name
         self.audio_duration = _as_float(root.get("duration"))
         self.path = path
         self.dirty = False

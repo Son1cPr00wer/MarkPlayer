@@ -7,7 +7,7 @@ from tkinter import colorchooser
 from typing import Callable, Dict
 
 from .config import COLOR_LABELS, DEFAULT_COLORS
-from .widgets import FlatLabel, IconButton, ToolTip, round_rect, shift_color
+from .widgets import FlatLabel, IconButton, round_rect, shift_color
 from . import win32
 
 DIALOG_WIDTH = 400
@@ -67,8 +67,6 @@ class SettingsDialog(tk.Toplevel):
                                background=colors["window"])
             swatch.pack(side="right")
             swatch.bind("<Button-1>", lambda _e, k=key: self._pick(k))
-            ToolTip(swatch, f"Выбрать цвет: {COLOR_LABELS.get(key, key)}",
-                    {"window": colors["window"], "text": colors["text"]})
             row.bind("<Button-1>", lambda _e, k=key: self._pick(k))
             self._color_buttons[key] = swatch
 
@@ -83,8 +81,6 @@ class SettingsDialog(tk.Toplevel):
             highlightthickness=0, bd=0, anchor="w", font=("Segoe UI", 9),
             command=self._apply_now)
         checkbox.pack(fill="x", padx=12)
-        ToolTip(checkbox, "Сворачивать окно при потере фокуса",
-                {"window": colors["window"], "text": colors["text"]})
 
         bottom = tk.Frame(body, background=colors["window"])
         bottom.pack(side="bottom", fill="x", padx=12, pady=10)

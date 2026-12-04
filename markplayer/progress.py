@@ -1,8 +1,8 @@
 """Прогресс-бар дорожки песни с наложенной панелью меток.
 
-Canvas: сверху панель меток (прямоугольники-закладки), под ней — сам прогресс-бар
+Canvas: сверху панель меток (треугольники-закладки), под ней — сам прогресс-бар
 с заполнением и курсором. ЛКМ по дорожке — перемотка, ЛКМ над нужным таймингом
-ставит метку, ПКМ — метка от предыдущей до позиции курсора.
+ставит метку-точку, ПКМ — окончание зоны метки.
 """
 
 from __future__ import annotations
@@ -11,14 +11,15 @@ import tkinter as tk
 from typing import Callable, List, Optional
 
 from .marks import Mark
-from .icons import mark_banner_points
-from .widgets import ToolTip, round_rect, shift_color
+from .widgets import round_rect, shift_color
 
 MARKS_HEIGHT = 18
 BAR_HEIGHT = 10
 BAR_GAP = 3
 HOVER_LABEL_HEIGHT = 15  # зона под дорожкой для подсказки с таймингом
 EDGE_PAD = 4  # отступ от краёв окна — 4 px по ТЗ
+MARK_WIDTH = 13.0  # большая метка ▼
+END_WIDTH = 8.0    # маленький маркер окончания зоны ▾
 
 
 class ProgressCanvas(tk.Canvas):
@@ -45,8 +46,6 @@ class ProgressCanvas(tk.Canvas):
         self.on_add_mark: Optional[Callable[[float], None]] = None
         self.on_mark_click: Optional[Callable[[Mark], None]] = None
         self.on_add_region: Optional[Callable[[float], None]] = None
-        ToolTip(self, "ЛКМ — перемотка и метки, ПКМ — метка-область от предыдущей",
-                {"window": colors["window"], "text": colors["text"]})
 
     def bind_commands(self, *, on_seek, on_add_mark, on_mark_click, on_add_region) -> None:
         self.on_seek = on_seek
@@ -175,25 +174,36 @@ class ProgressCanvas(tk.Canvas):
             self._draw_time_label(hx, self._hover_time, left, right)
 
     def _draw_mark(self, mark: Mark, left: float, right: float, colors) -> None:
-        """Метка — цветной флажок на своём тайминге; выделенная обводится рамкой."""
+        """Метка — треугольник ▼ на своём тайминге; окончание зоны — меньший ▾."""
         x = self._time_to_x(mark.start)
         x = min(max(x, left), right)
         color = mark.color or colors["mark"]
         selected = mark.id == self._selected_id
-        # линия-указатель идёт от низа флажка вниз: в вырезе метки её быть не должно
-        size = MARKS_HEIGHT - 2
-        self.create_line(x, 1.0 + size - 1, x, MARKS_HEIGHT + BAR_GAP + BAR_HEIGHT,
+        outline = "#ffffff" if selected else colors["window"]
+
+        # линия-указатель от метки вниз до дорожки
+        self.create_line(x, MARKS_HEIGHT - 2, x, MARKS_HEIGHT + BAR_GAP + BAR_HEIGHT,
                          fill=color, width=1)
-        # знак метки — вымпел с вырезом сверху (как иконка кнопки «поставить метку»)
-        self.create_polygon(
-            *[coord for point in mark_banner_points(x, 1.0, size) for coord in point],
-            fill=color, outline="#ffffff" if selected else colors["window"], width=1,
-        )
-        if mark.duration > 0:
-            end_x = min(self._time_to_x(mark.start + mark.duration), right)
+        # большая метка ▼
+        top = 1.0
+        bottom = MARKS_HEIGHT - 1
+        half = MARK_WIDTH / 2
+        self.create_polygon(x - half, top, x + half, top, x, bottom,
+                            fill=color, outline=outline, width=1)
+
+        if mark.duration > 0 and mark.end:
+            end_x = min(self._time_to_x(mark.end), right)
+            # полоса зоны под метками
             if end_x > x + 2:
                 self.create_line(x, MARKS_HEIGHT + BAR_GAP - 1, end_x,
                                  MARKS_HEIGHT + BAR_GAP - 1, fill=color, width=1)
+            # маленький маркер окончания зоны ▾
+            if mark.end_set and end_x > x:
+                ehalf = END_WIDTH / 2
+                etop = MARKS_HEIGHT - 9
+                ebottom = MARKS_HEIGHT - 2
+                self.create_polygon(end_x - ehalf, etop, end_x + ehalf, etop,
+                                    end_x, ebottom, fill=color, outline=outline, width=1)
 
     def _draw_time_label(self, x: float, seconds: float, left: float, right: float) -> None:
         text = f"{seconds:.2f} c"
