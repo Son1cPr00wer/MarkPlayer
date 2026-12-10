@@ -163,9 +163,13 @@ python -m PyInstaller --noconfirm --onefile --windowed --name MarkPlayer \
 
 | Система | Артефакт | Что внутри |
 |---------|----------|------------|
-| Windows | `MarkPlayer-windows` | `MarkPlayer.exe` |
-| Linux | `MarkPlayer-linux` | исполняемый файл `MarkPlayer` |
-| macOS | `MarkPlayer-macos` | `MarkPlayer.app` |
+| Windows | `MarkPlayer-<версия>-windows.zip` | `MarkPlayer.exe` |
+| Linux | `MarkPlayer-<версия>-linux.tar.gz` | исполняемый файл `MarkPlayer` |
+| macOS | `MarkPlayer-<версия>-macos.zip` | `MarkPlayer.app` |
+
+Архивы собираются на своей ОС, поэтому права на запуск (Linux, macOS)
+сохраняются. При пуше тега `v*` workflow дополнительно создаёт GitHub Release
+с этими архивами.
 
 На Linux сборка идёт системным Python 3.12 с пакетом `python3-tk`, на
 Windows и macOS — Python 3.12 из `actions/setup-python`. Иконки перед сборкой

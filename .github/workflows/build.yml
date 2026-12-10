@@ -23,19 +23,19 @@ jobs:
             interpreter: python
             icon: resources/app.ico
             sep: ";"
-            artifact: dist/MarkPlayer.exe
+            artifact: MarkPlayer-*-windows.zip
           - os: ubuntu-latest
             name: linux
             interpreter: .venv/bin/python
             icon: ""
             sep: ":"
-            artifact: dist/MarkPlayer
+            artifact: MarkPlayer-*-linux.tar.gz
           - os: macos-latest
             name: macos
             interpreter: python
             icon: resources/app.icns
             sep: ":"
-            artifact: dist/MarkPlayer.app
+            artifact: MarkPlayer-*-macos.zip
     steps:
       - uses: actions/checkout@v4
 
@@ -84,9 +84,54 @@ jobs:
           if [ -n "$ICON" ]; then args+=(--icon "$ICON"); fi
           "$PY" -m PyInstaller "${args[@]}" main.py
 
+      # Архивы делаем на своей ОС: так сохраняются права на запуск (Linux, macOS)
+      - name: Package
+        shell: bash
+        env:
+          PY: ${{ matrix.interpreter }}
+        run: |
+          version=$("$PY" -c "import markplayer; print(markplayer.__version__)")
+          case "$RUNNER_OS" in
+            Windows)
+              "$PY" -c "import shutil; shutil.make_archive('MarkPlayer-${version}-windows', 'zip', 'dist')"
+              ;;
+            Linux)
+              tar -czf "MarkPlayer-${version}-linux.tar.gz" -C dist MarkPlayer
+              ;;
+            macOS)
+              ditto -c -k --keepParent dist/MarkPlayer.app "MarkPlayer-${version}-macos.zip"
+              ;;
+          esac
+          ls -lh MarkPlayer-*
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: MarkPlayer-${{ matrix.name }}
           path: ${{ matrix.artifact }}
           if-no-files-found: error
+
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          gh release create "$TAG" release/* \
+            --title "MarkPlayer $version" \
+            --generate-notes \
+            || gh release upload "$TAG" release/* --clobber
