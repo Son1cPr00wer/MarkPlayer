@@ -54,7 +54,6 @@ class ToolTip:
         self._shown = False
         widget.tooltip = self
         widget.bind("<Enter>", self._schedule, add="+")
-        widget.bind("<Motion>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
         widget.bind("<Destroy>", self._hide, add="+")
@@ -157,20 +156,19 @@ class ToolTip:
 
 
 class IconButton(tk.Canvas):
-    """Кнопка с векторной иконкой и/или подписью; поддерживает hover и «нажатое» состояние."""
+    """Кнопка с иконкой из системного шрифта и/или подписью; hover и «нажатое» состояние."""
 
     def __init__(self, master, icon: Optional[str] = None, text: Optional[str] = None,
                  command: Optional[Callable] = None, width: int = 28, height: int = 28,
                  icon_size: int = 16, bg: str = "#40444b", fg: str = "#e6e6e6",
                  active_bg: str = "#4a9eff", flat: bool = False, radius: int = 6,
-                 tooltip: str = "", on_secondary: Optional[Callable] = None,
+                 tooltip: str = "",
                  font: tuple = ("Segoe UI", 9, "bold"),
                  outline_color: Optional[str] = None) -> None:
         super().__init__(master, width=width, height=height,
                          highlightthickness=0, bd=0, takefocus=0,
                          background=master.cget("background"))
         self.command = command
-        self.on_secondary = on_secondary
         self.icon = icon
         self.text = text
         self.icon_size = icon_size
@@ -195,7 +193,6 @@ class IconButton(tk.Canvas):
         self.bind("<Leave>", self._on_leave, add="+")
         self.bind("<ButtonPress-1>", self._on_press, add="+")
         self.bind("<ButtonRelease-1>", self._on_release, add="+")
-        self.bind("<Button-3>", self._on_secondary, add="+")
         # перерисовка по факту реального размера: до map winfo_width() == 1,
         # из-за чего иконки при старте рисовались в углу крошечными
         self.bind("<Configure>", self._on_configure, add="+")
@@ -229,11 +226,6 @@ class IconButton(tk.Canvas):
         if inside and self.command:
             self.command()
 
-    def _on_secondary(self, event) -> None:
-        if self.enabled and self.on_secondary:
-            inside = (0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height())
-            if inside:
-                self.on_secondary()
     def set_active(self, value: bool) -> None:
         if self.active != value:
             self.active = value
@@ -317,13 +309,13 @@ class IconButton(tk.Canvas):
         if self.icon and self.text:
             icon_area = max(12, (width - 8) * 0.42)
             items = draw_icon(self, self.icon, 4 + icon_area / 2, height / 2,
-                              self.icon_size, color, 1.6)
+                              self.icon_size, color)
             self._center_items(items, 4 + icon_area / 2, height / 2)
             rest = width - 8 - icon_area
             self._center_text(6 + icon_area + rest / 2, height / 2, self.text, color)
         elif self.icon:
             items = draw_icon(self, self.icon, width / 2, height / 2, self.icon_size,
-                              color, 1.6)
+                              color)
             self._center_items(items, width / 2, height / 2)
         elif self.text:
             self._center_text(width / 2, height / 2, self.text, color)
@@ -362,11 +354,9 @@ class FlatLabel(tk.Label):
                  padx=0, pady=0) -> None:
         super().__init__(master, text=text, font=font, fg=fg, padx=padx, pady=pady,
                          background=bg or master.cget("background"), bd=0, relief="flat")
-        self.default_bg = self.cget("background")
 
     def set_colors(self, fg=None, bg=None) -> None:
         if fg is not None:
             self.configure(fg=fg)
         if bg is not None:
             self.configure(background=bg)
-            self.default_bg = bg

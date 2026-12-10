@@ -8,8 +8,7 @@ callback-генератором в поток воспроизведения. П
 from __future__ import annotations
 
 import threading
-from array import array
-from typing import Callable, Iterator, Optional
+from typing import Iterator, Optional
 
 import numpy as np
 
@@ -23,8 +22,8 @@ else:
 
 TARGET_RATE = 44100
 TARGET_CHANNELS = 2
-CHUNK_FRAMES = 1024
-SUPPORTED_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac")
+MIN_SPEED = 0.1
+MAX_SPEED = 4.0
 
 
 class AudioError(RuntimeError):
@@ -40,13 +39,14 @@ class AudioPlayer:
         self._frames = 0
         self._pos = 0.0  # позиция в кадрах (float — из-за нецелой скорости)
         self._speed = 1.0
+        self._volume = 1.0
         self._playing = False
         self._generation = 0
         self._lock = threading.Lock()
         self._loop_enabled = False
         self._loop_start = 0.0
         self._loop_end = 0.0
-        self._on_finished: Optional[Callable[[], None]] = None
+        self._finished = threading.Event()
         self.file_path: Optional[str] = None
 
     # ------------------------------------------------------------- загрузка
@@ -100,6 +100,7 @@ class AudioPlayer:
             ) from exc
         pcm = np.frombuffer(decoded.samples, dtype=np.int16)
         pcm = np.ascontiguousarray(pcm.reshape(-1, TARGET_CHANNELS))
+        self._finished.clear()
         with self._lock:
             self._data = pcm
             self._frames = int(pcm.shape[0])
@@ -132,11 +133,12 @@ class AudioPlayer:
     def play(self) -> None:
         if self._data is None or self._playing:
             return
+        self._finished.clear()
         with self._lock:
             if self._pos >= self._frames - 1:
                 self._pos = 0.0
-        self._generation += 1
-        generation = self._generation
+            self._generation += 1
+            generation = self._generation
         self._playing = True
         try:
             gen = self._stream(generation)
@@ -175,12 +177,22 @@ class AudioPlayer:
     def set_speed(self, speed: float) -> None:
         """Новая скорость применяется на следующем блоке, без перезапуска."""
         with self._lock:
-            self._speed = float(speed)
+            self._speed = min(MAX_SPEED, max(MIN_SPEED, float(speed)))
 
     @property
     def speed(self) -> float:
         with self._lock:
             return self._speed
+
+    def set_volume(self, volume: float) -> None:
+        """Громкость 0.0..1.0; применяется к следующему блоку кадров."""
+        with self._lock:
+            self._volume = min(1.0, max(0.0, float(volume)))
+
+    @property
+    def volume(self) -> float:
+        with self._lock:
+            return self._volume
 
     def set_loop(self, enabled: bool, start: float = 0.0, end: Optional[float] = None) -> None:
         """Зацикливание отрезка (секунды). end=None — до конца трека."""
@@ -197,13 +209,21 @@ class AudioPlayer:
                 self._loop_start = 0.0
                 self._loop_end = float(self._frames)
 
-    def set_finished_callback(self, callback: Optional[Callable[[], None]]) -> None:
-        """Вызывается из audio-потока при достижении конца трека."""
-        self._on_finished = callback
+    def take_finished(self) -> bool:
+        """True один раз после естественного окончания трека.
+
+        Флаг ставит поток воспроизведения, снимает — главный поток, поэтому
+        Tk-вызовы никогда не происходят из аудио-потока.
+        """
+        if not self._finished.is_set():
+            return False
+        self._finished.clear()
+        return True
 
     # --------------------------------------------------------------- внутреннее
     def _teardown(self) -> None:
-        self._generation += 1
+        with self._lock:
+            self._generation += 1
         self._playing = False
         device = self._device
         if device is not None:
@@ -230,9 +250,10 @@ class AudioPlayer:
                 if generation != self._generation:
                     return
                 data = self._data
-                frames = self._frames
+                frames = int(self._frames)
                 pos = self._pos
-                speed = self._speed
+                speed = max(MIN_SPEED, self._speed)
+                volume = self._volume
                 loop = self._loop_enabled and self._loop_end > self._loop_start
                 loop_start = self._loop_start * TARGET_RATE
                 loop_end = min(self._loop_end * TARGET_RATE, float(frames))
@@ -271,14 +292,20 @@ class AudioPlayer:
 
             i0 = np.floor(idx).astype(np.int64)
             np.clip(i0, 0, frames - 1, out=i0)
-            if speed == 1.0:
+            if speed == 1.0 and volume >= 0.999:
                 chunk = data[i0]
             else:
-                i1 = np.minimum(i0 + 1, frames - 1)
-                frac = (idx - i0).astype(np.float32)[:, None]
-                low = data[i0].astype(np.float32)
-                high = data[i1].astype(np.float32)
-                chunk = (low + (high - low) * frac).astype(np.int16)
+                if speed == 1.0:
+                    samples = data[i0].astype(np.float32)
+                else:
+                    i1 = np.minimum(i0 + 1, frames - 1)
+                    frac = (idx - i0).astype(np.float32)[:, None]
+                    low = data[i0].astype(np.float32)
+                    high = data[i1].astype(np.float32)
+                    samples = low + (high - low) * frac
+                if volume < 0.999:
+                    samples *= volume
+                chunk = np.rint(samples).astype(np.int16)
 
             with self._lock:
                 if generation != self._generation:
@@ -293,9 +320,8 @@ class AudioPlayer:
         if finished:
             with self._lock:
                 self._pos = float(self._frames - 1) if self._frames else 0.0
-            callback = self._on_finished
-            if callback is not None:
-                callback()
+            # только флаг: Tk-вызовы делает главный поток по этому событию
+            self._finished.set()
 
     # ------------------------------------------------------------------ cleanup
     def close(self) -> None:

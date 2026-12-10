@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import os
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
-from typing import Iterable, List, Optional
+from dataclasses import dataclass
+from typing import List, Optional
 
 MARK_SUFFIX = "_marks.xml"
 ROOT_TAG = "marks"
 FORMAT_VERSION = "1"
 MIN_MARK_DURATION = 0.01  # длительность метки-точки, пока не задано окончание зоны
+ZONE_TOLERANCE = 1e-9
 
 
 @dataclass
@@ -32,10 +33,6 @@ class Mark:
     @property
     def end(self) -> float:
         return self.start + self.duration
-
-    def copy(self) -> "Mark":
-        return Mark(self.start, self.duration, self.color, self.comment, self.id,
-                    self.end_set)
 
 
 def marks_path_for(audio_path: str) -> str:
@@ -124,23 +121,19 @@ class MarkStore:
         candidates = [m for m in self.marks if m.start < position - 1e-6]
         return max(candidates, key=lambda m: m.start) if candidates else None
 
-    def current_at(self, position: float) -> Optional[Mark]:
-        """Метка, внутри которой находится позиция (для режима loop)."""
-        best: Optional[Mark] = None
-        for mark in self.marks:
-            if mark.start <= position + 1e-6 and (best is None or mark.start > best.start):
-                best = mark
-        return best
+    def loop_bounds(self, mark: Mark, audio_duration: float) -> tuple:
+        """Отрезок для зацикливания выбранной метки.
 
-    def reindex_durations(self, keep: Iterable[Mark] = ()) -> None:
-        """Пересчитывает «хвосты» меток, у которых не задана своя длительность."""
-        keep_ids = {id(m) for m in keep}
-        ordered = self.sorted()
-        for index, mark in enumerate(ordered):
-            if id(mark) in keep_ids or mark.duration > 0:
-                continue
-            nxt = ordered[index + 1].start if index + 1 < len(ordered) else self.audio_duration
-            mark.duration = max(0.0, nxt - mark.start)
+        У зоны (метка с окончанием) зацикливаем её саму, у метки-точки —
+        от метки до следующей метки (или до конца трека).
+        """
+        if mark.duration > MIN_MARK_DURATION + ZONE_TOLERANCE:
+            return mark.start, max(mark.end, mark.start + MIN_MARK_DURATION)
+        end = float(audio_duration)
+        for other in self.marks:
+            if other.start > mark.start + 1e-6 and other.start < end:
+                end = other.start
+        return mark.start, max(mark.start + MIN_MARK_DURATION, end)
 
     # ------------------------------------------------------------------- XML
     def to_xml(self) -> str:
@@ -153,16 +146,15 @@ class MarkStore:
             },
         )
         for mark in self.sorted():
-            element = ET.SubElement(
-                root,
-                "mark",
-                {
-                    "id": str(mark.id),
-                    "start": f"{mark.start:.3f}",
-                    "duration": f"{mark.duration:.3f}",
-                    "color": mark.color,
-                },
-            )
+            attrs = {
+                "id": str(mark.id),
+                "start": f"{mark.start:.3f}",
+                "duration": f"{mark.duration:.3f}",
+                "color": mark.color,
+            }
+            if mark.end_set:
+                attrs["zone"] = "1"
+            element = ET.SubElement(root, "mark", attrs)
             element.text = mark.comment
         ET.indent(root, space="  ")
         return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(
@@ -176,8 +168,18 @@ class MarkStore:
         # страховка: файл меток никогда не должен совпадать с аудиофайлом
         if self.audio_path and os.path.abspath(target) == os.path.abspath(self.audio_path):
             raise ValueError("Путь меток совпадает с аудиофайлом — сохранение отменено")
-        with open(target, "w", encoding="utf-8") as fh:
-            fh.write(self.to_xml())
+        # пишем через временный файл: сбой посреди записи не испортит метки
+        tmp = target + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(self.to_xml())
+            os.replace(tmp, target)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
         self.path = target
         self.dirty = False
         return target
@@ -190,15 +192,17 @@ class MarkStore:
         marks: List[Mark] = []
         max_id = 0
         for element in root.findall("mark"):
-            duration = _as_float(element.get("duration"))
+            duration = max(0.0, _as_float(element.get("duration")))
+            zone = element.get("zone")
             mark = Mark(
-                start=_as_float(element.get("start")),
+                start=max(0.0, _as_float(element.get("start"))),
                 duration=duration,
                 color=element.get("color") or "#ff5252",
                 comment=(element.text or "").strip(),
                 id=int(_as_float(element.get("id"), 0)),
-                # сохранённая длительность больше «точки» — значит, зона была задана
-                end_set=duration > MIN_MARK_DURATION + 1e-9,
+                # старые файлы без атрибута zone: зона — всё, что длиннее точки
+                end_set=(zone == "1") if zone is not None
+                else duration > MIN_MARK_DURATION + ZONE_TOLERANCE,
             )
             if mark.id <= 0:
                 mark.id = max_id + 1

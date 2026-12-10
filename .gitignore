@@ -10,6 +10,7 @@ build_out/
 venv/
 .idea/
 .vscode/
+.gigatool/
 *_marks.xml
 test_*.wav
 ui_test.*

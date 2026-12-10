@@ -1,43 +1,123 @@
-"""Диалог настроек: раздел цветов и поведение окна."""
+"""Диалог настроек: цвета, поведение окна и горячие клавиши."""
 
 from __future__ import annotations
 
 import tkinter as tk
+import webbrowser
 from tkinter import colorchooser
 from typing import Callable, Dict
 
-from .config import COLOR_LABELS, DEFAULT_COLORS
-from .widgets import FlatLabel, IconButton, round_rect, shift_color
+from . import __version__
+from .config import (
+    COLOR_LABELS,
+    DEFAULT_COLORS,
+    HOTKEY_LABELS,
+    hotkey_label,
+    luminance,
+    normalize_keysym,
+)
+from .widgets import FlatLabel, IconButton, ToolTip, round_rect, shift_color
 from . import win32
 
-DIALOG_WIDTH = 400
-DIALOG_HEIGHT = 372
+DIALOG_WIDTH = 420
 TITLE_HEIGHT = 30
+SWATCH_W = 54
+SWATCH_H = 20
+HOTKEY_WIDTH = 14
+DONATE_URL = "https://donate.stream/son1cpr00wer"
+_MODIFIER_KEYS = {
+    "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R",
+    "Caps_Lock", "Num_Lock", "Super_L", "Super_R",
+}
+
+
+def _is_bright(hex_color: str) -> bool:
+    return luminance(hex_color) > 0.55
+
+
+class HotkeyField(tk.Label):
+    """Поле горячей клавиши: клик — и нажмите нужную клавишу."""
+
+    def __init__(self, master, colors: Dict[str, str], sequence: str,
+                 on_change: Callable[[str], None]) -> None:
+        super().__init__(master, width=HOTKEY_WIDTH, anchor="center", bd=0, relief="flat",
+                         font=("Segoe UI", 9, "bold"), padx=6, pady=2, takefocus=1,
+                         cursor="hand2", highlightthickness=1,
+                         highlightbackground=shift_color(colors["window"], 45),
+                         highlightcolor=colors["button_active"],
+                         background=colors["button"], foreground=colors["text"])
+        self._colors = dict(colors)
+        self._on_change = on_change
+        self._capturing = False
+        self._sequence = normalize_keysym(sequence)
+        self._render()
+        self.bind("<Button-1>", self._start)
+        self.bind("<KeyPress>", self._on_key)
+        self.bind("<FocusOut>", lambda _e: self._cancel())
+
+    # ------------------------------------------------------------ состояние
+    def _render(self) -> None:
+        if self._capturing:
+            self.configure(text="нажмите клавишу", background=self._colors["button_active"],
+                           foreground="#ffffff")
+        else:
+            self.configure(text=hotkey_label(self._sequence),
+                           background=self._colors["button"],
+                           foreground=self._colors["text"])
+
+    def _start(self, _event=None) -> str:
+        self._capturing = True
+        self._render()
+        self.focus_set()
+        return "break"
+
+    def _cancel(self) -> None:
+        if not self._capturing:
+            return
+        self._capturing = False
+        self._render()
+
+    def _on_key(self, event) -> str:
+        if not self._capturing:
+            return ""
+        if event.keysym in _MODIFIER_KEYS:
+            return "break"
+        if event.keysym == "Escape":
+            self._cancel()
+            return "break"
+        self._capturing = False
+        self.set_sequence(normalize_keysym(event.keysym), notify=True)
+        return "break"
+
+    def set_sequence(self, sequence: str, notify: bool = False) -> None:
+        self._sequence = normalize_keysym(sequence)
+        self._render()
+        if notify:
+            self._on_change(self._sequence)
 
 
 class SettingsDialog(tk.Toplevel):
     """Окно настроек с собственной шапкой в стиле основного окна."""
 
     def __init__(self, master, colors: Dict[str, str], config,
-                 on_apply: Callable[[Dict[str, str], bool], None],
+                 on_apply: Callable[[Dict[str, str], bool, Dict[str, str]], None],
                  on_close: Callable[[], None]) -> None:
         super().__init__(master)
         # строим окно скрытым, чтобы оно не мигало в левом верхнем углу
         self.withdraw()
         self._colors = dict(colors)
         self._config = config
+        self._hotkeys = dict(config.hotkeys)
         self.on_apply = on_apply
         self.on_close_callback = on_close
+        self._drag = (0, 0)
         self.transient(master)
         self.overrideredirect(True)
         self.resizable(False, False)
         self.configure(background=colors["window"])
-        self._drag = (0, 0)
 
         body = tk.Frame(self, background=colors["window"])
         body.pack(fill="both", expand=True)
-        body.place(width=DIALOG_WIDTH, height=DIALOG_HEIGHT)
-        body.pack_propagate(False)
 
         header = tk.Frame(body, height=TITLE_HEIGHT, background=colors["window"])
         header.pack(fill="x")
@@ -53,25 +133,25 @@ class SettingsDialog(tk.Toplevel):
             child.bind("<ButtonPress-1>", self._drag_start, add="+")
             child.bind("<B1-Motion>", self._drag_move, add="+")
 
+        # ---------- цвета ----------
         FlatLabel(body, text="Цвета", fg=colors["text"],
                   font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12, pady=(8, 2))
 
         self._color_buttons: Dict[str, tk.Canvas] = {}
-        for key in ("window", "progress_track", "progress_fill", "button", "button_active",
-                    "text", "mark"):
+        for key in DEFAULT_COLORS:
             row = tk.Frame(body, background=colors["window"])
             row.pack(fill="x", padx=12, pady=1)
             FlatLabel(row, text=COLOR_LABELS.get(key, key), fg=colors["text"],
                       font=("Segoe UI", 9)).pack(side="left")
-            swatch = tk.Canvas(row, width=54, height=20, bd=0, highlightthickness=0,
-                               background=colors["window"])
+            swatch = tk.Canvas(row, width=SWATCH_W, height=SWATCH_H, bd=0,
+                               highlightthickness=0, background=colors["window"])
             swatch.pack(side="right")
             swatch.bind("<Button-1>", lambda _e, k=key: self._pick(k))
             row.bind("<Button-1>", lambda _e, k=key: self._pick(k))
             self._color_buttons[key] = swatch
 
-        sep = tk.Frame(body, height=1, background=shift_color(colors["window"], 30))
-        sep.pack(fill="x", padx=12, pady=8)
+        tk.Frame(body, height=1, background=shift_color(colors["window"], 30)).pack(
+            fill="x", padx=12, pady=8)
 
         self._blur_var = tk.BooleanVar(value=bool(config.minimize_on_blur))
         checkbox = tk.Checkbutton(
@@ -82,24 +162,63 @@ class SettingsDialog(tk.Toplevel):
             command=self._apply_now)
         checkbox.pack(fill="x", padx=12)
 
+        # ---------- горячие клавиши ----------
+        tk.Frame(body, height=1, background=shift_color(colors["window"], 30)).pack(
+            fill="x", padx=12, pady=8)
+
+        FlatLabel(body, text="Горячие клавиши (клик по полю — нажмите клавишу)",
+                  fg=colors["text"], font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12,
+                                                                         pady=(0, 2))
+        self._hotkey_fields: Dict[str, HotkeyField] = {}
+        for action in self._hotkeys:
+            row = tk.Frame(body, background=colors["window"])
+            row.pack(fill="x", padx=12, pady=1)
+            FlatLabel(row, text=HOTKEY_LABELS.get(action, action), fg=colors["text"],
+                      font=("Segoe UI", 9)).pack(side="left")
+            field = HotkeyField(row, colors, self._hotkeys[action],
+                                on_change=lambda sequence, a=action: self._set_hotkey(a, sequence))
+            field.pack(side="right")
+            self._hotkey_fields[action] = field
+
+        # ---------- кнопки и версия ----------
         bottom = tk.Frame(body, background=colors["window"])
-        bottom.pack(side="bottom", fill="x", padx=12, pady=10)
-        IconButton(bottom, text="Сбросить цвета", width=120, height=28, flat=False,
+        bottom.pack(side="bottom", fill="x", padx=12, pady=(10, 8))
+        buttons = tk.Frame(bottom, background=colors["window"])
+        buttons.pack(fill="x")
+        IconButton(buttons, text="Сбросить цвета", width=120, height=28, flat=False,
                    bg=colors["button"], fg=colors["text"], active_bg=colors["button_active"],
-                   radius=6, command=self._reset, tooltip="Вернуть цвета по умолчанию").pack(side="left")
-        IconButton(bottom, icon="check", text="OK", width=76, height=28, bg=colors["button"],
-                   fg=colors["text"], active_bg=colors["button_active"], radius=6,
-                   command=self._close, tooltip="Применить и закрыть").pack(side="right")
+                   radius=6, command=self._reset,
+                   tooltip="Вернуть цвета по умолчанию").pack(side="left")
+        IconButton(buttons, icon="check", text="OK", width=76, height=28,
+                   bg=colors["button"], fg=colors["text"], active_bg=colors["button_active"],
+                   radius=6, command=self._close,
+                   tooltip="Применить и закрыть").pack(side="right")
+
+        footer = tk.Frame(bottom, background=colors["window"])
+        footer.pack(pady=(8, 0))
+        FlatLabel(footer, text=f"MarkPlayer v.{__version__}",
+                  fg=shift_color(colors["text"], -75), font=("Segoe UI", 8)).pack(side="left")
+        donate = tk.Label(footer, text="Поддержать", cursor="hand2",
+                          background=colors["window"], foreground=colors["button_active"],
+                          font=("Segoe UI", 8, "underline"))
+        donate.pack(side="left", padx=(10, 0))
+        donate.bind("<Button-1>", lambda _e: self._open_donate())
+        ToolTip(donate, DONATE_URL, {"window": colors["window"], "text": colors["text"]})
+
+        self.bind("<Escape>", lambda _e: self._close())
 
         self._draw_swatches()
-        self._place_center(master)
+        self._place_center(master, body)
         self.attributes("-topmost", True)
         self.deiconify()
         self.lift()
         self.focus_force()
 
-    def _place_center(self, master) -> None:
+    # -------------------------------------------------------------- геометрия
+    def _place_center(self, master, body) -> None:
         """Ставит диалог по центру главного окна; иначе — по центру экрана."""
+        self.update_idletasks()
+        height = max(1, body.winfo_reqheight())
         try:
             master.update_idletasks()
         except (tk.TclError, AttributeError):
@@ -118,16 +237,19 @@ class SettingsDialog(tk.Toplevel):
         else:
             mx, my, mw, mh = rect
         x = mx + max(0, (mw - DIALOG_WIDTH) // 2)
-        y = my + max(0, (mh - DIALOG_HEIGHT) // 2)
-        self.geometry(f"{DIALOG_WIDTH}x{DIALOG_HEIGHT}+{int(x)}+{int(y)}")
+        y = my + max(0, (mh - height) // 2)
+        x = max(0, min(int(x), max(0, self.winfo_screenwidth() - DIALOG_WIDTH)))
+        y = max(0, min(int(y), max(0, self.winfo_screenheight() - height)))
+        self.geometry(f"{DIALOG_WIDTH}x{height}+{x}+{y}")
 
     # --------------------------------------------------------------------- цвет
     def _draw_swatches(self) -> None:
         for key, canvas in self._color_buttons.items():
             canvas.delete("all")
             color = self._colors[key]
-            round_rect(canvas, 1, 1, 52, 18, 5, fill=color, outline=shift_color(color, 40))
-            canvas.create_text(26, 9, text=color.upper(),
+            round_rect(canvas, 1, 1, SWATCH_W - 2, SWATCH_H - 2, 5, fill=color,
+                       outline=shift_color(color, 40))
+            canvas.create_text((SWATCH_W - 2) // 2, (SWATCH_H - 2) // 2, text=color.upper(),
                                fill=shift_color(color, -60 if _is_bright(color) else 60),
                                font=("Consolas", 8))
 
@@ -136,9 +258,6 @@ class SettingsDialog(tk.Toplevel):
                                          title=COLOR_LABELS.get(key, key))[1]
         if hex_value:
             self._colors[key] = hex_value.lower()
-            # цвет шапки всегда равен фону окна
-            if key == "window":
-                pass
             self._draw_swatches()
             self._apply_now()
 
@@ -147,8 +266,29 @@ class SettingsDialog(tk.Toplevel):
         self._draw_swatches()
         self._apply_now()
 
+    # ----------------------------------------------------------- горячие клавиши
+    def _set_hotkey(self, action: str, sequence: str) -> None:
+        sequence = normalize_keysym(sequence)
+        if sequence:
+            # одна клавиша не может управлять двумя действиями
+            for other, value in self._hotkeys.items():
+                if other != action and normalize_keysym(value) == sequence:
+                    self._hotkeys[other] = ""
+                    field = self._hotkey_fields.get(other)
+                    if field is not None:
+                        field.set_sequence("")
+        self._hotkeys[action] = sequence
+        self._apply_now()
+
     def _apply_now(self) -> None:
-        self.on_apply(self._colors, bool(self._blur_var.get()))
+        self.on_apply(dict(self._colors), bool(self._blur_var.get()), dict(self._hotkeys))
+
+    def _open_donate(self) -> None:
+        """Открывает страницу поддержки в браузере по умолчанию."""
+        try:
+            webbrowser.open(DONATE_URL)
+        except Exception:
+            pass
 
     def _close(self) -> None:
         self._apply_now()
@@ -162,12 +302,3 @@ class SettingsDialog(tk.Toplevel):
     def _drag_move(self, event) -> None:
         dx, dy = self._drag
         self.geometry(f"+{event.x_root - dx}+{event.y_root - dy}")
-
-
-def _is_bright(hex_color: str) -> bool:
-    try:
-        value = hex_color.lstrip("#")
-        r, g, b = (int(value[i : i + 2], 16) for i in (0, 2, 4))
-    except (ValueError, IndexError):
-        return False
-    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.55

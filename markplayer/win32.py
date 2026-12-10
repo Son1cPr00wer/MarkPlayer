@@ -27,11 +27,18 @@ SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_FRAMECHANGED = 0x0020
 SW_MINIMIZE = 6
-SW_RESTORE = 9
 GA_ROOT = 2
 
 _border_styles = (WS_CAPTION | WS_THICKFRAME | WS_DLGFRAME | WS_BORDER |
                   WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+
+
+class _Rect(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+_USER32 = None
 
 
 def is_supported() -> bool:
@@ -39,18 +46,47 @@ def is_supported() -> bool:
 
 
 def _user32():
-    return ctypes.windll.user32
+    """user32 с явными типами: HWND — указатель, иначе на 64-бит он обрезается."""
+    global _USER32
+    if _USER32 is None:
+        lib = ctypes.windll.user32
+        lib.GetAncestor.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+        lib.GetAncestor.restype = ctypes.c_void_p
+        lib.GetWindowLongW.argtypes = (ctypes.c_void_p, ctypes.c_int)
+        lib.GetWindowLongW.restype = ctypes.c_long
+        lib.SetWindowLongW.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_long)
+        lib.SetWindowLongW.restype = ctypes.c_long
+        lib.SetWindowPos.argtypes = (ctypes.c_void_p, ctypes.c_void_p,
+                                     ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                     ctypes.c_int, ctypes.c_uint)
+        lib.SetWindowPos.restype = ctypes.c_int
+        lib.GetWindowRect.argtypes = (ctypes.c_void_p, ctypes.POINTER(_Rect))
+        lib.GetWindowRect.restype = ctypes.c_int
+        lib.ShowWindow.argtypes = (ctypes.c_void_p, ctypes.c_int)
+        lib.ShowWindow.restype = ctypes.c_int
+        _USER32 = lib
+    return _USER32
 
 
 def root_hwnd(widget) -> Optional[int]:
-    """HWND верхнего уровня, содержащий данный виджет Tk."""
+    """HWND верхнего уровня, содержащий данный виджет Tk (результат кэшируется)."""
     if not is_supported():
         return None
+    cached = getattr(widget, "_hwnd_cache", None)
+    if cached:
+        return cached
     try:
         widget.update_idletasks()
-        return _user32().GetAncestor(int(widget.winfo_id()), GA_ROOT) or None
+        hwnd = _user32().GetAncestor(int(widget.winfo_id()), GA_ROOT)
     except Exception:
         return None
+    if not hwnd:
+        return None
+    try:
+        setattr(widget, "_hwnd_cache", hwnd)
+    except Exception:
+        pass
+    return hwnd
 
 
 def make_frameless(widget) -> None:
@@ -61,7 +97,7 @@ def make_frameless(widget) -> None:
     user32 = _user32()
     style = user32.GetWindowLongW(hwnd, GWL_STYLE)
     user32.SetWindowLongW(hwnd, GWL_STYLE, style & ~_border_styles)
-    user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+    user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
 
 
@@ -74,13 +110,8 @@ def ensure_taskbar(widget) -> None:
     style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
     style = (style | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
     user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
-    user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+    user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
-
-
-class _Rect(ctypes.Structure):
-    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
-                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
 def window_rect(widget) -> Optional[tuple]:
@@ -98,18 +129,13 @@ def window_rect(widget) -> Optional[tuple]:
     return (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
 
 
-def apply_window_state(widget) -> None:
-    """Принудительно запрещает изменение размера мышью после смены стилей."""
-    widget.resizable(False, False)
-
-
 def set_rect(widget, x: int, y: int, width: int, height: int) -> None:
     """Задаёт точный прямоугольник окна в экранных координатах."""
     hwnd = root_hwnd(widget)
     if not hwnd:
         widget.geometry(f"{width}x{height}+{x}+{y}")
         return
-    _user32().SetWindowPos(hwnd, 0, int(x), int(y), int(width), int(height), SWP_NOZORDER)
+    _user32().SetWindowPos(hwnd, None, int(x), int(y), int(width), int(height), SWP_NOZORDER)
 
 
 def minimize(widget) -> bool:
@@ -118,18 +144,3 @@ def minimize(widget) -> bool:
     if not hwnd:
         return False
     return bool(_user32().ShowWindow(hwnd, SW_MINIMIZE))
-
-
-def restore(widget) -> bool:
-    """Восстанавливает окно из панели задач."""
-    hwnd = root_hwnd(widget)
-    if not hwnd:
-        return False
-    return bool(_user32().ShowWindow(hwnd, SW_RESTORE))
-
-
-def is_minimized(widget) -> bool:
-    hwnd = root_hwnd(widget)
-    if not hwnd:
-        return False
-    return bool(_user32().IsIconic(hwnd))

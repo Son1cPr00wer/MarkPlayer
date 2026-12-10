@@ -11,7 +11,7 @@ import tkinter as tk
 from typing import Callable, Dict, List, Optional
 from tkinter import colorchooser
 
-from .config import contrast_color
+from .config import DEFAULT_MARK_COLOR, contrast_color
 from .marks import Mark
 from .widgets import IconButton, ToolTip, round_rect, shift_color
 
@@ -90,9 +90,6 @@ class MarkRow(tk.Frame):
     def row_background(self) -> str:
         return self.mark.color or self._colors["window"]
 
-    def base_background(self) -> str:
-        return self.row_background
-
     def apply_colors(self, colors: Dict[str, str]) -> None:
         self._colors = dict(colors)
         background = self.row_background
@@ -117,7 +114,7 @@ class MarkRow(tk.Frame):
             w = 20
         if h <= 1:
             h = ROW_HEIGHT - 12
-        color = self.mark.color or self._colors["mark"]
+        color = self.mark.color or DEFAULT_MARK_COLOR
         round_rect(canvas, 1, 1, w - 1, h - 1, 4, fill=color,
                    outline=shift_color(color, 50))
 
@@ -213,13 +210,13 @@ class StyledScrollbar(tk.Canvas):
         self._last = 1.0
         self._drag_offset = 0
         self._dragging = False
+        self._hover = False
         self.bind("<Configure>", lambda _e: self.redraw())
         self.bind("<Button-1>", self._on_press)
         self.bind("<B1-Motion>", self._on_drag)
         self.bind("<ButtonRelease-1>", self._on_release)
         self.bind("<Enter>", lambda _e: self.redraw())
         self.bind("<Leave>", lambda _e: self.redraw())
-        self._hover = False
 
     # ----------------------------------------------------------- интерфейс
     def set(self, first, last) -> None:
@@ -338,8 +335,12 @@ class MarkListPanel(tk.Frame):
         self.inner.bind("<Configure>", lambda _e: self._sync_scroll())
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._window,
                                                                             width=e.width))
-        self.bind("<Enter>", lambda _e: self.canvas.bind_all("<MouseWheel>", self._on_wheel))
-        self.bind("<Leave>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
+
+        # Колесо ловим на уровне окна и проверяем, что курсор над панелью: биндинг
+        # на родителе не срабатывает для дочерних виджетов. bind_all не используем,
+        # чтобы не стирать чужие обработчики при уходе курсора.
+        self._wheel_id = self.winfo_toplevel().bind("<MouseWheel>", self._on_wheel, add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
 
         self.on_select: Optional[Callable[[Mark], None]] = None
         self.on_seek: Optional[Callable[[Mark], None]] = None
@@ -352,13 +353,38 @@ class MarkListPanel(tk.Frame):
         region = self.canvas.bbox("all")
         self.canvas.configure(scrollregion=region or (0, 0, 0, 0))
 
-    def _on_wheel(self, event) -> None:
-        if self.inner.winfo_height() <= self.canvas.winfo_height():
+    def _on_destroy(self, event) -> None:
+        if event.widget is not self:
             return
+        try:
+            self.winfo_toplevel().unbind("<MouseWheel>", self._wheel_id)
+        except tk.TclError:
+            pass
+
+    def _contains(self, widget) -> bool:
+        while widget is not None:
+            if widget is self:
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _on_wheel(self, event) -> None:
+        if not self._contains(getattr(event, "widget", None)):
+            return None
+        if self.inner.winfo_height() <= self.canvas.winfo_height():
+            return None
         self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        return "break"
 
     # --------------------------------------------------------------- строки
     def rebuild(self, marks: List[Mark]) -> None:
+        """Список меток: прежние строки переиспользуются, если порядок не изменился."""
+        if [row.mark.id for row in self.rows] == [mark.id for mark in marks]:
+            for row, mark in zip(self.rows, marks):
+                row.refresh(mark)
+                row.select(mark.id == self._selected_id)
+            self._sync_scroll()
+            return
         self.clear()
         for mark in marks:
             row = MarkRow(self.inner, mark, self._colors,
@@ -375,20 +401,10 @@ class MarkListPanel(tk.Frame):
             row.destroy()
         self.rows = []
 
-    def update_row(self, mark: Mark) -> None:
-        for row in self.rows:
-            if row.mark.id == mark.id:
-                row.refresh(mark)
-                row.select(mark.id == self._selected_id)
-
     def select(self, mark_id: Optional[int]) -> None:
         self._selected_id = mark_id
         for row in self.rows:
             row.select(row.mark.id == mark_id)
-
-    def close_editors(self) -> None:
-        for row in self.rows:
-            row.cancel_edit()
 
     # --------------------------------------------------------- обработчики
     def _row_selected(self, mark: Mark) -> None:

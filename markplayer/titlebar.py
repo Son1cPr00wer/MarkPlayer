@@ -15,7 +15,7 @@ ICON_BUTTON = 24
 ICON_SIZE = 17
 TICKER_HEIGHT = 20
 TICKER_WIDTH = 214        # фиксированная длина поля с названием (~220 с рамкой)
-TICKER_GAP_PX = 45        # отступ справа до кнопки «Свернуть»
+TICKER_GAP_PX = 12        # отступ справа до кнопки «Всегда сверху»
 TICKER_SPEED_MS = 40      # шаг анимации
 TICKER_STEP = 1           # пикселей за шаг
 TICKER_PAUSE_MS = 1400    # пауза перед первым запуском
@@ -153,7 +153,8 @@ class TitleBar(tk.Frame):
     """Верхняя панель: слева бренд и команды, справа кнопки окна. Тянет окно за пустое место."""
 
     def __init__(self, master, on_open, on_load_marks, on_save_marks, on_settings,
-                 on_minimize, on_expand, on_close, colors) -> None:
+                 on_minimize, on_expand, on_close, colors,
+                 on_topmost: Optional[Callable[[], None]] = None) -> None:
         super().__init__(master, height=TITLEBAR_HEIGHT, background=colors["window"],
                          bd=0, highlightthickness=0)
         self.pack_propagate(False)
@@ -183,7 +184,11 @@ class TitleBar(tk.Frame):
         self.expand_button.pack(side="right", padx=1)
         self.minimize_button = self._make_button("minimize", on_minimize, "Свернуть")
         self.minimize_button.pack(side="right", padx=1)
-        self.right_buttons = [self.minimize_button, self.expand_button, self.close_button]
+        # «перед» сворачиванием: пакеты side=right идут справа налево
+        self.topmost_button = self._make_button("topmost", on_topmost, "Всегда сверху")
+        self.topmost_button.pack(side="right", padx=1)
+        self.right_buttons = [self.topmost_button, self.minimize_button,
+                              self.expand_button, self.close_button]
 
         # поле с исполнителем и названием — фиксированной длины справа,
         # с постоянным отступом от кнопки «Свернуть»
@@ -193,7 +198,6 @@ class TitleBar(tk.Frame):
         for widget in (self, self.title_label):
             widget.bind("<ButtonPress-1>", self._drag_start, add="+")
             widget.bind("<B1-Motion>", self._drag_move, add="+")
-            widget.bind("<ButtonRelease-1>", self._drag_end, add="+")
             widget.bind("<Double-Button-1>", lambda _e: self._toggle_expand(), add="+")
 
     # ------------------------------------------------------------- вспомогательное
@@ -215,6 +219,10 @@ class TitleBar(tk.Frame):
             self.expand_button.set_icon("narrow" if expanded else "expand")
             self.expand_button.set_tooltip("Сузить окно" if expanded else "Расширить")
 
+    def set_topmost(self, enabled: bool) -> None:
+        """Подсветить кнопку «Всегда сверху» по состоянию окна."""
+        self.topmost_button.set_active(bool(enabled))
+
     # ---------------------------------------------------------------- перетаскивание
     def _drag_start(self, event) -> None:
         toplevel = self.winfo_toplevel()
@@ -234,9 +242,6 @@ class TitleBar(tk.Frame):
             win32.set_rect(toplevel, x, y, rect[2], rect[3])
         else:
             toplevel.geometry(f"+{x}+{y}")
-
-    def _drag_end(self, _event) -> None:
-        pass
 
     # ------------------------------------------------------------------------ цвета
     def _toggle_expand(self) -> None:

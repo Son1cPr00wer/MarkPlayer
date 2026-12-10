@@ -1,0 +1,92 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+            interpreter: python
+            icon: resources/app.ico
+            sep: ";"
+            artifact: dist/MarkPlayer.exe
+          - os: ubuntu-latest
+            name: linux
+            interpreter: .venv/bin/python
+            icon: ""
+            sep: ":"
+            artifact: dist/MarkPlayer
+          - os: macos-latest
+            name: macos
+            interpreter: python
+            icon: resources/app.icns
+            sep: ":"
+            artifact: dist/MarkPlayer.app
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: runner.os != 'Linux'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # На Linux берём системный Python: он гарантированно совпадает с python3-tk
+      - name: Set up Python (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk python3-venv tk-dev
+          python3 -m venv .venv
+
+      - name: Install dependencies
+        run: |
+          ${{ matrix.interpreter }} -m pip install --upgrade pip
+          ${{ matrix.interpreter }} -m pip install -r requirements.txt pyinstaller pillow
+
+      - name: Check Tk
+        run: ${{ matrix.interpreter }} -c "import tkinter; print('Tk', tkinter.TkVersion)"
+
+      - name: Check syntax
+        run: ${{ matrix.interpreter }} -m compileall -q markplayer main.py tools
+
+      - name: Build icons
+        run: ${{ matrix.interpreter }} tools/make_icon.py
+
+      - name: Build application
+        shell: bash
+        env:
+          SEP: ${{ matrix.sep }}
+          ICON: ${{ matrix.icon }}
+          PY: ${{ matrix.interpreter }}
+        run: |
+          args=(
+            --noconfirm --clean --onefile --windowed --name MarkPlayer
+            --add-data "resources/app.ico${SEP}resources"
+            --hidden-import _cffi_backend
+            --hidden-import cffi
+            --hidden-import mutagen
+          )
+          if [ -n "$ICON" ]; then args+=(--icon "$ICON"); fi
+          "$PY" -m PyInstaller "${args[@]}" main.py
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MarkPlayer-${{ matrix.name }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error

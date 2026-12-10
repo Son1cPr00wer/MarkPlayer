@@ -9,20 +9,20 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 from typing import Dict, Optional
 
-from .audio import AudioPlayer
-from .config import Config, random_mark_color
+from .audio import AudioPlayer, AudioError
+from .config import Config, normalize_keysym, random_mark_color
 from .marks import MIN_MARK_DURATION, Mark, MarkStore, marks_path_for
-from .metadata import TrackInfo, read_track_info
+from .metadata import read_track_info
 from .titlebar import TitleBar
 from .progress import ProgressCanvas
 from .controls import ControlsBar
 from .marklist import MarkListPanel
 from .settingsdialog import SettingsDialog
+from .widgets import ToolTip
 from . import win32
 
 BASE_WIDTH = 600
-BASE_HEIGHT = 122   # стартовая высота; дальше окно подстраивается под содержимое
-LIST_HEIGHT = 136   # высота панели меток с отступами
+BASE_HEIGHT = 136   # стартовая высота; дальше окно подстраивается под содержимое
 APP_USER_MODEL_ID = "Son1cPr00wer.MarkPlayer"
 
 
@@ -49,6 +49,17 @@ class MarkPlayerApp:
         self._playing = False
         self._loop_enabled = False
         self._loop_bounds: tuple = (0.0, 0.0)
+        self._always_on_top = bool(self.config.always_on_top)
+        self._settings_dialog: Optional[SettingsDialog] = None
+        self._hotkey_actions = {
+            "play_pause": self._play_pause,
+            "stop": self._stop,
+            "speed": self._cycle_speed,
+            "loop": self._toggle_loop,
+            "mark": self._place_mark,
+            "list": self._toggle_list,
+            "delete": self._delete_selected,
+        }
 
         self.root = tk.Tk()
         self.root.withdraw()
@@ -57,11 +68,13 @@ class MarkPlayerApp:
         self.root.title("MarkPlayer")
 
         self._build_ui()
-        self._setup_player_callbacks()
         self._setup_bindings()
+        self.controls.set_volume(self.config.volume)
+        self.player.set_volume(self.config.volume)
 
         self.root.bind("<FocusOut>", self._on_focus_out)
         self.root.after(50, self._finalize_window)
+        self.root.after(80, self._tick)
 
         # скрыть панель меток по умолчанию
         self.marklist.pack_forget()
@@ -79,6 +92,7 @@ class MarkPlayerApp:
             on_expand=self._toggle_expand,
             on_close=self._quit,
             colors=self.colors,
+            on_topmost=self._toggle_topmost,
         )
         self.titlebar.bind_expand(self._toggle_expand)
         self.titlebar.pack(fill="x")
@@ -103,6 +117,8 @@ class MarkPlayerApp:
             on_loop=self._toggle_loop,
             on_place_mark=self._place_mark,
             on_toggle_list=self._toggle_list,
+            on_volume=self._set_volume,
+            on_volume_commit=self._save_volume,
         )
         self.controls.pack(fill="x", padx=4, pady=(4, 0))
 
@@ -132,65 +148,86 @@ class MarkPlayerApp:
 
     def _content_height(self) -> int:
         """Высота окна по содержимому: без пустого места внизу."""
-        self.root.update_idletasks()
-        height = 0
-        for child in (self.titlebar, self.progress, self.controls, self.marklist):
-            if not child.winfo_manager():
-                continue
-            pady = child.pack_info().get("pady", 0)
-            if isinstance(pady, (tuple, list)):
-                pads = [int(float(v)) for v in pady]
-            else:
-                text = str(pady).strip().strip("()").replace(",", " ")
-                pads = [int(float(v)) for v in text.split()] if text else []
-            pad_top = pads[0] if pads else 0
-            pad_bottom = pads[1] if len(pads) > 1 else pad_top
-            height += child.winfo_reqheight() + pad_top + pad_bottom
-        return max(80, height + 2)  # +2 — нижний отступ окна
+        try:
+            self.root.update_idletasks()
+        except tk.TclError:
+            return BASE_HEIGHT
+        return max(80, int(self.root.winfo_reqheight()) + 2)  # +2 — нижний отступ окна
 
-    # --------------- привязки плеера и кнопок
-
-    def _setup_player_callbacks(self) -> None:
-        self.player.set_finished_callback(self._on_finished)
-        self.root.after(80, self._tick)
+    # ------------------------------- таймер и окончание воспроизведения
 
     def _tick(self) -> None:
-        """Периодическое обновление прогресса и границ loop."""
+        """Периодическое обновление прогресса, границ loop и состояния плеера."""
         try:
             if not self.root.winfo_exists():
                 return
         except tk.TclError:
             return
-        if self.player.playing:
+
+        # окончание трека приходит флагом из аудио-потока: Tk трогаем только здесь
+        if self.player.take_finished():
+            self._on_finished()
+
+        if self.player.playing != self._playing:
+            self._playing = self.player.playing
+            self.controls.set_playing(self._playing)
+
+        if self._playing:
             self._update_progress_ui()
             if self._loop_enabled:
                 self._sync_loop()
+
         self.root.after(80, self._tick)
 
-    def _current_loop_mark(self) -> Optional[Mark]:
-        """Метка, по которой сейчас зацикливаем: выбранная, иначе содержащая позицию."""
-        if self._selected_mark is not None and self._selected_mark in self.store.marks:
-            return self._selected_mark
-        return self.store.current_at(self.player.position)
+    def _loop_bounds_at(self, position: float) -> Optional[tuple]:
+        """Отрезок метки, накрывающий позицию; None — позиция вне зон меток.
 
-    def _sync_loop(self) -> None:
-        mark = self._current_loop_mark()
-        if mark is not None:
-            bounds = (mark.start, mark.end if mark.duration > 0 else self.player.duration)
-        else:
+        Идём от последней метки к первой: на границе двух отрезков позиция
+        принадлежит тому, который начинается в этой точке.
+        """
+        duration = self.player.duration
+        for mark in reversed(self.store.sorted()):
+            start, end = self.store.loop_bounds(mark, duration)
+            if start - 1e-6 <= position <= end + 1e-6:
+                return (start, end)
+        return None
+
+    def _sync_loop(self, force: bool = False) -> None:
+        """Подгоняет границы loop под текущую позицию.
+
+        Если позиция вне зон меток, зацикливается весь трек: при перемотке
+        за пределы зоны плеер не должен возвращаться к её началу.
+        """
+        if not self._loop_enabled:
+            return
+        bounds = self._loop_bounds_at(self.player.position)
+        if bounds is None:
             bounds = (0.0, self.player.duration)
-        if abs(bounds[0] - self._loop_bounds[0]) > 1e-3 or abs(bounds[1] - self._loop_bounds[1]) > 1e-3:
+        if (force
+                or abs(bounds[0] - self._loop_bounds[0]) > 1e-3
+                or abs(bounds[1] - self._loop_bounds[1]) > 1e-3):
             self._loop_bounds = bounds
             self.player.set_loop(True, bounds[0], bounds[1])
 
+    # ------------------------------------------------------- горячие клавиши
     def _setup_bindings(self) -> None:
-        self.root.bind("<space>", lambda _e: self._play_pause())
-        self.root.bind("<s>", lambda _e: self._stop())
-        self.root.bind("<v>", lambda _e: self._cycle_speed())
-        self.root.bind("<l>", lambda _e: self._toggle_loop())
-        self.root.bind("<m>", lambda _e: self._place_mark())
-        self.root.bind("<Tab>", lambda _e: self._toggle_list())
-        self.root.bind("<Delete>", lambda _e: self._delete_selected())
+        # один обработчик на все клавиши: состав горячих клавиш читается из настроек
+        self.root.bind("<KeyPress>", self._on_key_press)
+
+    def _on_key_press(self, event):
+        """Горячие клавиши. В полях ввода не срабатывают."""
+        if isinstance(event.widget, (tk.Entry, tk.Text)):
+            return None
+        key = normalize_keysym(event.keysym)
+        if not key:
+            return None
+        for action, sequence in self.config.hotkeys.items():
+            if sequence and normalize_keysym(sequence) == key:
+                handler = self._hotkey_actions.get(action)
+                if handler is not None:
+                    handler()
+                    return "break"
+        return None
 
     def _on_focus_out(self, _event) -> None:
         if self.config.minimize_on_blur:
@@ -198,18 +235,29 @@ class MarkPlayerApp:
             self.root.after_idle(self._check_blur)
 
     def _check_blur(self) -> None:
-        if not self.config.minimize_on_blur or not self.root.winfo_exists():
+        if not self.config.minimize_on_blur:
+            return
+        try:
+            if not self.root.winfo_exists():
+                return
+        except tk.TclError:
             return
         focus = self.root.focus_get()
         if focus is None or not self._belongs(focus):
             self._minimize()
 
     def _belongs(self, widget) -> bool:
-        while widget is not None:
-            if widget is self.root:
-                return True
-            widget = getattr(widget, "master", None)
-        return False
+        """Принадлежит ли виджет окнам приложения (включая диалоги и попапы)."""
+        try:
+            toplevel = widget.winfo_toplevel()
+        except tk.TclError:
+            return False
+        if toplevel is self.root:
+            return True
+        try:
+            return any(child is toplevel for child in self.root.winfo_children())
+        except tk.TclError:
+            return False
 
     # ----------------------------------------------------- команды файла
     def _open_file(self) -> None:
@@ -241,8 +289,13 @@ class MarkPlayerApp:
         self._refresh_marks()
         self.controls.set_enabled(True)
         # новый файл всегда начинается с обычной скорости x1
-        self.controls.mark_slow_active(False)
+        self.controls.set_normal()
         self.player.set_speed(1.0)
+        # зацикливание относилось к прежнему треку
+        self._loop_enabled = False
+        self._loop_bounds = (0.0, 0.0)
+        self.controls.set_loop(False)
+        self.player.set_loop(False)
         # исполнитель и название — в поле шапки
         info = read_track_info(path)
         self.titlebar.set_track(info.display)
@@ -255,22 +308,23 @@ class MarkPlayerApp:
         if path:
             try:
                 self.store.load(path)
-                self.store.audio_duration = self.player.duration
+                # длительность берём из трека, если он открыт, иначе из файла меток
+                if self.player.loaded:
+                    self.store.audio_duration = self.player.duration
                 self._selected_mark = None
                 self._refresh_marks()
                 self._update_progress_ui()
-                self._auto_save()
+                if self._loop_enabled:
+                    self._sync_loop(force=True)
             except Exception as exc:
                 messagebox.showerror("Ошибка загрузки меток", str(exc), parent=self.root)
 
     def _save_marks(self) -> None:
-        path = None
-        if self.store.path:
-            path = self.store.path
-        else:
+        path = self.store.path
+        if not path:
             path = filedialog.asksaveasfilename(
                 title="Сохранить метки",
-                initialfile=os.path.basename(self.store.save_path() or "*_marks.xml"),
+                initialfile=os.path.basename(self.store.save_path() or "marks.xml"),
                 filetypes=[("Метки MarkPlayer", "*_marks.xml *.xml"), ("Все файлы", "*.*")],
             )
         if path:
@@ -293,7 +347,11 @@ class MarkPlayerApp:
     def _play_pause(self) -> None:
         if not self.player.loaded:
             return
-        self._playing = self.player.toggle()
+        try:
+            self._playing = self.player.toggle()
+        except AudioError as exc:
+            self._playing = False
+            messagebox.showerror("Ошибка воспроизведения", str(exc), parent=self.root)
         self.controls.set_playing(self._playing)
 
     def _stop(self) -> None:
@@ -315,14 +373,23 @@ class MarkPlayerApp:
 
     def _reset_speed(self) -> None:
         """Кнопка «Сброс скорости» — обычное воспроизведение x1."""
-        self.controls.mark_slow_active(False)
+        self.controls.set_normal()
         self.player.set_speed(1.0)
+
+    def _set_volume(self, value: float) -> None:
+        """Громкость меняется на лету, без перезапуска воспроизведения."""
+        self.player.set_volume(value)
+
+    def _save_volume(self, value: float) -> None:
+        """Запоминаем громкость, когда пользователь отпустил ползунок."""
+        self.config.volume = min(1.0, max(0.0, float(value)))
+        self.config.save()
 
     def _toggle_loop(self) -> None:
         self._loop_enabled = not self._loop_enabled
         self.controls.set_loop(self._loop_enabled)
         if self._loop_enabled:
-            self._sync_loop()
+            self._sync_loop(force=True)
         else:
             self._loop_bounds = (0.0, 0.0)
             self.player.set_loop(False)
@@ -335,6 +402,9 @@ class MarkPlayerApp:
 
     def _on_seek(self, seconds: float) -> None:
         self.player.seek(seconds)
+        # границы loop пересчитываем сразу, иначе аудио-поток вернёт позицию
+        # в прежнюю зону ещё до следующего тика
+        self._sync_loop(force=True)
         self._update_progress_ui()
 
     def _on_add_mark(self, start: float) -> None:
@@ -366,7 +436,8 @@ class MarkPlayerApp:
                      end_set: bool = False) -> Optional[Mark]:
         if not self.player.loaded:
             return None
-        # каждая новая метка получает свой случайный цвет (не как у предыдущей)
+        # у каждой новой метки свой случайный цвет, не как у предыдущей:
+        # так метки не путаются, когда их много
         previous_color = self.store.marks[-1].color if self.store.marks else None
         color = random_mark_color(previous_color)
         mark = self.store.add(start, max(0.0, duration), color)
@@ -381,11 +452,9 @@ class MarkPlayerApp:
         self._refresh_marks()
         self.marklist.select(mark.id)
         self.player.seek(mark.start)
+        self._update_progress_ui()
 
     def _on_finished(self) -> None:
-        self.root.after(0, self._on_finished_ui)
-
-    def _on_finished_ui(self) -> None:
         self._playing = False
         self.controls.set_playing(False)
         self._update_progress_ui()
@@ -405,8 +474,7 @@ class MarkPlayerApp:
 
     def _update_progress_ui(self) -> None:
         if self.player.loaded:
-            self.progress.set_progress(self.player.position)
-            self.progress.set_duration(self.player.duration)
+            self.progress.update(self.player.position, self.player.duration)
             self.controls.set_time(self.player.position, self.player.duration)
 
     def _on_select(self, mark: Mark) -> None:
@@ -417,6 +485,7 @@ class MarkPlayerApp:
     def _on_seek_mark(self, mark: Mark) -> None:
         self._selected_mark = mark
         self.player.seek(mark.start)
+        self._sync_loop(force=True)
         self.progress.set_marks(self.store.sorted(), mark.id)
         self._update_progress_ui()
 
@@ -437,7 +506,7 @@ class MarkPlayerApp:
         self._refresh_marks()
         if self._loop_enabled:
             self.player.invalidate_loop()
-            self._sync_loop()
+            self._sync_loop(force=True)
         self._auto_save()
 
     def _delete_selected(self) -> None:
@@ -481,6 +550,7 @@ class MarkPlayerApp:
         # после снятия рамки Tk путается в координатах — задаём прямоугольник через Win32
         win32.set_rect(self.root, x, y, BASE_WIDTH, height)
         self.root.lift()
+        self._apply_topmost(self._always_on_top)
         try:
             self.root.focus_force()
         except tk.TclError:
@@ -517,24 +587,56 @@ class MarkPlayerApp:
             except tk.TclError:
                 pass
 
+    # --------------------------------------------------------- поверх окон
+    def _toggle_topmost(self) -> None:
+        self._always_on_top = not self._always_on_top
+        self._apply_topmost(self._always_on_top)
+        self.config.always_on_top = self._always_on_top
+        self.config.save()
+
+    def _apply_topmost(self, enabled: bool) -> None:
+        try:
+            self.root.attributes("-topmost", bool(enabled))
+        except tk.TclError:
+            return
+        self.titlebar.set_topmost(enabled)
+
     def _quit(self) -> None:
         self._auto_save()
         self.player.close()
-        self.root.destroy()
+        ToolTip.hide_all()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
 
     # ----------------------------------------------------------- настройки
     def _open_settings(self) -> None:
-        SettingsDialog(
+        dialog = self._settings_dialog
+        if dialog is not None:
+            try:
+                if dialog.winfo_exists():
+                    dialog.lift()
+                    dialog.focus_force()
+                    return
+            except tk.TclError:
+                pass
+        self._settings_dialog = SettingsDialog(
             self.root,
             self.colors,
             self.config,
             on_apply=self._apply_settings,
-            on_close=lambda: None,
+            on_close=self._settings_closed,
         )
 
-    def _apply_settings(self, new_colors: Dict[str, str], minimize_on_blur: bool) -> None:
-        self.config.colors = new_colors
+    def _settings_closed(self) -> None:
+        self._settings_dialog = None
+
+    def _apply_settings(self, new_colors: Dict[str, str], minimize_on_blur: bool,
+                        hotkeys: Dict[str, str]) -> None:
+        self.config.colors = dict(new_colors)
         self.config.minimize_on_blur = minimize_on_blur
+        self.config.hotkeys = dict(hotkeys)
         self.config.save()
         self.colors = dict(new_colors)
         self._update_all_colors()
