@@ -1,7 +1,5 @@
 # MarkPlayer
 
-[![build](https://github.com/Son1cPr00wer/MarkPlayer/actions/workflows/build.yml/badge.svg)](https://github.com/Son1cPr00wer/MarkPlayer/actions/workflows/build.yml)
-
 Лёгкий плеер с закладками и комментариями: слушаете трек, ставите метки на
 нужных секундах и возвращаетесь к ним одним кликом. Поддерживаются mp3, wav,
 ogg, flac и m4a.
